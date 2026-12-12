@@ -40,7 +40,7 @@ const billSchema = new mongoose.Schema({
   },
   paymentStatus: {
     type: String,
-    enum: ['Unpaid', 'Paid', 'Overdue'],
+    enum: ['Unpaid', 'Paid', 'Overdue', 'Partially Paid'],
     default: 'Unpaid'
   },
   paidAt: {

@@ -29,8 +29,48 @@ const notificationSchema = new mongoose.Schema({
   },
   relatedModel: {
     type: String,
-    enum: ['Bill', 'Payment', 'Maintenance']
+    enum: ['Bill', 'Payment', 'Maintenance', 'Room', 'PaymentPlan', 'User']
+  },
+  // Multi-channel delivery metadata
+  channels: {
+    inApp: {
+      status: {
+        type: String,
+        enum: ['delivered', 'failed'],
+        default: 'delivered'
+      }
+    },
+    email: {
+      status: {
+        type: String,
+        enum: ['sent', 'failed', 'skipped', 'unconfigured', 'disabled'],
+        default: 'skipped'
+      },
+      messageId: { type: String, default: null },
+      error: { type: String, default: null },
+      sentAt: { type: Date, default: null }
+    },
+    sms: {
+      status: {
+        type: String,
+        enum: ['sent', 'failed', 'skipped', 'unconfigured', 'disabled'],
+        default: 'skipped'
+      },
+      messageId: { type: String, default: null },
+      error: { type: String, default: null },
+      sentAt: { type: Date, default: null }
+    }
+  },
+  // Idempotency event key to prevent duplicate notifications
+  eventId: {
+    type: String,
+    index: true,
+    default: null
   }
 }, { timestamps: true });
+
+// Optimize queries
+notificationSchema.index({ user: 1, createdAt: -1 });
+notificationSchema.index({ user: 1, eventId: 1 });
 
 module.exports = mongoose.model('Notification', notificationSchema);

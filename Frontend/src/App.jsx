@@ -10,7 +10,9 @@ import Residents from './pages/Residents';
 import Rooms from './pages/Rooms';
 import Maintenance from './pages/Maintenance';
 import Billing from './pages/Billing';
+import Expenses from './pages/Expenses';
 import Reports from './pages/Reports';
+import Backups from './pages/Backups';
 import Profile from './pages/Profile';
 import NotFound from './pages/NotFound';
 
@@ -29,6 +31,12 @@ function App() {
             <Route path="maintenance" element={<Maintenance />} />
             <Route path="billing" element={<Billing />} />
             <Route path="profile" element={<Profile />} />
+
+            {/* Admin only routes */}
+            <Route element={<ProtectedRoute allowedRoles={['admin']} />}>
+              <Route path="expenses" element={<Expenses />} />
+              <Route path="backups" element={<Backups />} />
+            </Route>
 
             {/* Admin and Staff only routes */}
             <Route element={<ProtectedRoute allowedRoles={['admin', 'staff']} />}>

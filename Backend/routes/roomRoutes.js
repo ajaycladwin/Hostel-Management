@@ -11,6 +11,7 @@ const {
 } = require('../controllers/roomController');
 
 router.post('/allocate', allocateRoom);
+router.post('/transfer', allocateRoom);
 router.post('/checkout', checkoutRoom);
 router.get('/available', getAvailableRooms);
 router.post('/', createRoom);

@@ -5,13 +5,23 @@ const {
   getResidents,
   getResidentById,
   updateResident,
-  deleteResident
+  deleteResident,
+  getResidentRoomHistory,
+  getAllRoomHistory,
+  getMyRoomHistory
 } = require('../controllers/residentController');
+const { authorizeRoles } = require('../middleware/authMiddleware');
 
-router.post('/', createResident);
-router.get('/', getResidents);
+// Room History routes (placed before generic /:id route)
+router.get('/history/all', authorizeRoles('admin', 'staff'), getAllRoomHistory);
+router.get('/my/room-history', getMyRoomHistory);
+router.get('/:id/room-history', getResidentRoomHistory);
+
+// Resident management operations
+router.post('/', authorizeRoles('admin', 'staff'), createResident);
+router.get('/', authorizeRoles('admin', 'staff'), getResidents);
 router.get('/:id', getResidentById);
-router.put('/:id', updateResident);
-router.delete('/:id', deleteResident);
+router.put('/:id', authorizeRoles('admin', 'staff'), updateResident);
+router.delete('/:id', authorizeRoles('admin', 'staff'), deleteResident);
 
 module.exports = router;

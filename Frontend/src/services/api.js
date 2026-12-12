@@ -53,13 +53,54 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response && error.response.status === 401) {
-      // Clear token and redirect to login if unauthorized
+      // Clear token and redirect to login if unauthorized (do not reload if already on /login)
       localStorage.removeItem('token');
       localStorage.removeItem('user');
-      window.location.href = '/login';
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login';
+      }
     }
     return Promise.reject(error);
   }
 );
+
+// Helper methods for Expense & Financial services
+export const expenseService = {
+  getExpenses: (params) => api.get('/expenses', { params }),
+  getExpenseById: (id) => api.get(`/expenses/${id}`),
+  createExpense: (data) => api.post('/expenses', data),
+  updateExpense: (id, data) => api.put(`/expenses/${id}`, data),
+  deleteExpense: (id) => api.delete(`/expenses/${id}`),
+  getSummary: () => api.get('/expenses/summary'),
+  getCategoryBreakdown: (params) => api.get('/expenses/category-breakdown', { params }),
+  exportCSV: (params) => api.get('/expenses/export/csv', { params, responseType: 'blob' })
+};
+
+export const reportService = {
+  getFinancialSummary: (params) => api.get('/reports/financial-summary', { params }),
+  exportFinancialSummaryCSV: (params) => api.get('/reports/financial-summary/csv', { params, responseType: 'blob' })
+};
+
+export const notificationService = {
+  getNotifications: () => api.get('/notifications'),
+  markAsRead: (id) => api.patch(`/notifications/${id}/read`),
+  markAllAsRead: () => api.patch('/notifications/read-all'),
+  getPreferences: () => api.get('/notifications/preferences'),
+  updatePreferences: (data) => api.patch('/notifications/preferences', data),
+  testEmail: (data) => api.post('/notifications/test-email', data),
+  testSms: (data) => api.post('/notifications/test-sms', data)
+};
+
+export const backupService = {
+  listBackups: () => api.get('/backups'),
+  createBackup: () => api.post('/backups'),
+  verifyBackup: (id) => api.get(`/backups/${id}/verify`),
+  restoreBackup: (id, data) => api.post(`/backups/${id}/restore`, data),
+  deleteBackup: (id) => api.delete(`/backups/${id}`)
+};
+
+export const billService = {
+  getPaymentHistory: () => api.get('/bills/payments/history')
+};
 
 export default api;

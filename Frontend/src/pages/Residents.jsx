@@ -2,8 +2,9 @@ import React, { useState, useEffect } from 'react';
 import api, { handleApiError } from '../services/api';
 import { 
   Users, UserCheck, UserMinus, Search, Plus, 
-  Edit2, Trash2, X, AlertCircle, Loader2, CheckCircle2 
+  Edit2, Trash2, X, AlertCircle, Loader2, CheckCircle2, History 
 } from 'lucide-react';
+import ResidentRoomHistoryModal from '../components/ResidentRoomHistoryModal';
 
 const Residents = () => {
   const [residents, setResidents] = useState([]);
@@ -12,6 +13,7 @@ const Residents = () => {
   
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [success, setSuccess] = useState('');
   
   const [searchTerm, setSearchTerm] = useState('');
@@ -21,6 +23,7 @@ const Residents = () => {
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [residentToDelete, setResidentToDelete] = useState(null);
+  const [selectedHistoryResident, setSelectedHistoryResident] = useState(null);
   
   // Form State
   const [formData, setFormData] = useState({
@@ -104,6 +107,7 @@ const Residents = () => {
       status: 'Active'
     });
     setError('');
+    setModalError('');
     setIsModalOpen(true);
   };
 
@@ -114,34 +118,63 @@ const Residents = () => {
       registerNumber: resident.registerNumber || '',
       phone: resident.phone || '',
       department: resident.department || '',
-      year: resident.year || '',
+      year: resident.year !== undefined && resident.year !== null ? String(resident.year) : '',
       guardianName: resident.guardianName || '',
       guardianPhone: resident.guardianPhone || '',
       emergencyContact: resident.emergencyContact || '',
       status: resident.status || 'Active'
     });
     setError('');
+    setModalError('');
     setIsModalOpen(true);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setModalError('');
+
+    const cleanReg = formData.registerNumber.trim();
+    const cleanPhone = formData.phone.trim();
+    const cleanDept = formData.department.trim();
+    const parsedYear = Number(formData.year);
+
+    if (!formData.userId) {
+      setModalError('Please select a linked user account.');
+      return;
+    }
+    if (!cleanReg || !cleanPhone || !cleanDept) {
+      setModalError('Register Number, Phone Number, and Department cannot be empty.');
+      return;
+    }
+    if (!Number.isInteger(parsedYear) || parsedYear < 1 || parsedYear > 10) {
+      setModalError('Year must be a valid whole number (e.g. 1, 2, 3, 4).');
+      return;
+    }
+
     setIsSubmitting(true);
     setError('');
     
     try {
+      const payload = {
+        ...formData,
+        registerNumber: cleanReg,
+        phone: cleanPhone,
+        department: cleanDept,
+        year: parsedYear
+      };
+
       if (editingId) {
-        await api.put(`/residents/${editingId}`, formData);
+        await api.put(`/residents/${editingId}`, payload);
         showSuccessToast('Resident updated successfully!');
       } else {
-        await api.post('/residents', formData);
+        await api.post('/residents', payload);
         showSuccessToast('Resident added successfully!');
       }
       
       setIsModalOpen(false);
       fetchResidents();
     } catch (err) {
-      setError(handleApiError(err, 'Failed to save resident.'));
+      setModalError(handleApiError(err, 'Failed to save resident.'));
     } finally {
       setIsSubmitting(false);
     }
@@ -268,7 +301,14 @@ const Residents = () => {
                           {r.status || 'Unknown'}
                         </span>
                       </td>
-                      <td className="px-6 py-4 text-right space-x-3">
+                      <td className="px-6 py-4 text-right space-x-2">
+                        <button 
+                          onClick={() => setSelectedHistoryResident(r)}
+                          className="p-2.5 bg-blue-50 text-blue-600 rounded-xl hover:bg-blue-100 transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          title="View Room Change History"
+                        >
+                          <History className="w-4 h-4" />
+                        </button>
                         <button 
                           onClick={() => openEditModal(r)}
                           className="p-2.5 bg-indigo-50 text-indigo-600 rounded-xl hover:bg-indigo-100 transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -327,6 +367,13 @@ const Residents = () => {
                   {editingId ? 'Edit Resident Details' : 'Add New Resident'}
                 </h3>
 
+                {modalError && (
+                  <div className="mb-5 bg-red-50 border-l-4 border-red-500 p-3.5 rounded-xl flex items-start gap-2.5">
+                    <AlertCircle className="text-red-500 mt-0.5 shrink-0" size={18} />
+                    <p className="text-sm text-red-700 font-semibold">{modalError}</p>
+                  </div>
+                )}
+
                 <form onSubmit={handleSubmit} className="space-y-5">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                     
@@ -341,9 +388,16 @@ const Residents = () => {
                         className="w-full px-4 py-3.5 bg-gray-50 border border-gray-200 rounded-2xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-bold text-gray-700 transition-all"
                       >
                         <option value="">Select an existing user</option>
-                        {users.map(u => (
-                          <option key={u._id} value={u._id}>{u.name} ({u.email}) - {u.role}</option>
-                        ))}
+                        {users.map(u => {
+                          const isAlreadyLinked = residents.some(
+                            r => (r.userId?._id || r.userId) === u._id && r._id !== editingId
+                          );
+                          return (
+                            <option key={u._id} value={u._id} disabled={isAlreadyLinked}>
+                              {u.name} ({u.email}) - {u.role}{isAlreadyLinked ? ' [Already has resident profile]' : ''}
+                            </option>
+                          );
+                        })}
                       </select>
                     </div>
 
@@ -387,14 +441,17 @@ const Residents = () => {
                     </div>
 
                     <div>
-                      <label className="block text-sm font-bold text-gray-700 mb-1.5">Year *</label>
+                      <label className="block text-sm font-bold text-gray-700 mb-1.5">Year (Numeric) *</label>
                       <input 
-                        type="text" 
+                        type="number" 
                         name="year"
+                        min="1"
+                        max="10"
+                        step="1"
                         value={formData.year}
                         onChange={handleInputChange}
                         required
-                        placeholder="e.g. 1st, 2nd, 3rd"
+                        placeholder="e.g. 1, 2, 3, 4"
                         className="w-full px-4 py-3.5 bg-gray-50 border border-gray-200 rounded-2xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-semibold text-gray-700 transition-all"
                       />
                     </div>
@@ -517,6 +574,13 @@ const Residents = () => {
           </div>
         </div>
       )}
+
+      {/* Resident Room History Modal */}
+      <ResidentRoomHistoryModal
+        isOpen={!!selectedHistoryResident}
+        onClose={() => setSelectedHistoryResident(null)}
+        resident={selectedHistoryResident}
+      />
 
     </div>
   );

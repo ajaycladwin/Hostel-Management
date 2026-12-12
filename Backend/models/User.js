@@ -19,6 +19,21 @@ const userSchema = new mongoose.Schema({
     type: String,
     enum: ['admin', 'staff', 'resident'],
     default: 'resident'
+  },
+  phone: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  preferences: {
+    emailNotifications: {
+      type: Boolean,
+      default: true
+    },
+    smsNotifications: {
+      type: Boolean,
+      default: true
+    }
   }
 }, {
   timestamps: true

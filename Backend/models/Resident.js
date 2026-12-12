@@ -9,28 +9,35 @@ const residentSchema = new mongoose.Schema({
   registerNumber: {
     type: String,
     required: true,
-    unique: true
+    unique: true,
+    trim: true
   },
   phone: {
     type: String,
-    required: true
+    required: true,
+    trim: true
   },
   department: {
     type: String,
-    required: true
+    required: true,
+    trim: true
   },
   year: {
     type: Number,
-    required: true
+    required: true,
+    min: 1
   },
   guardianName: {
-    type: String
+    type: String,
+    trim: true
   },
   guardianPhone: {
-    type: String
+    type: String,
+    trim: true
   },
   emergencyContact: {
-    type: String
+    type: String,
+    trim: true
   },
   checkInDate: {
     type: Date,

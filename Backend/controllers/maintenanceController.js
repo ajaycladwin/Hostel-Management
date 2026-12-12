@@ -2,13 +2,15 @@ const Maintenance = require('../models/Maintenance');
 const Resident = require('../models/Resident');
 const User = require('../models/User');
 const { createNotification } = require('./notificationController');
+const notificationService = require('../services/notificationService');
 
 // Submit request
 exports.createMaintenance = async (req, res) => {
   try {
     const data = { ...req.body };
+    let resident = null;
     if (req.user.role === 'resident') {
-      const resident = await Resident.findOne({ userId: req.user.id });
+      resident = await Resident.findOne({ userId: req.user.id });
       if (!resident) {
          return res.status(404).json({ message: 'Resident profile not found' });
       }
@@ -21,9 +23,11 @@ exports.createMaintenance = async (req, res) => {
     // Notify admins/staff
     try {
       const staffUsers = await User.find({ role: { $in: ['admin', 'staff'] } });
-      for (const staff of staffUsers) {
-        await createNotification(staff._id, 'New Maintenance Request', `A new request "${savedMaintenance.title}" was submitted.`, 'info', savedMaintenance._id, 'Maintenance');
-      }
+      await notificationService.notifyMaintenanceSubmitted({
+        maintenance: savedMaintenance,
+        resident,
+        staffUsers
+      });
     } catch (err) {
       console.error('Failed to send notifications', err);
     }
@@ -39,13 +43,15 @@ exports.getAllMaintenance = async (req, res) => {
   try {
     let query = {};
     if (req.user.role === 'resident') {
-      const resident = await Resident.findOne({ userId: req.user.id });
+      const resident = await Resident.findOne({ userId: req.user._id || req.user.id });
       if (!resident) {
-        return res.status(404).json({ message: 'Resident profile not found' });
+        return res.status(200).json([]);
       }
       query = { resident: resident._id };
     }
-    const maintenances = await Maintenance.find(query).populate('resident').populate('room');
+    const maintenances = await Maintenance.find(query)
+      .populate({ path: 'resident', populate: { path: 'userId', select: 'name email' } })
+      .populate('room');
     res.status(200).json(maintenances);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -57,6 +63,15 @@ exports.getMaintenanceById = async (req, res) => {
   try {
     const maintenance = await Maintenance.findById(req.params.id).populate('resident').populate('room');
     if (!maintenance) return res.status(404).json({ message: 'Maintenance request not found' });
+
+    if (req.user && req.user.role === 'resident') {
+      const resident = await Resident.findOne({ userId: req.user._id || req.user.id });
+      const maintResidentId = maintenance.resident?._id ? maintenance.resident._id.toString() : maintenance.resident?.toString();
+      if (!resident || maintResidentId !== resident._id.toString()) {
+        return res.status(403).json({ message: 'Access denied: You can only view your own maintenance requests' });
+      }
+    }
+
     res.status(200).json(maintenance);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -66,12 +81,26 @@ exports.getMaintenanceById = async (req, res) => {
 // Update request
 exports.updateMaintenance = async (req, res) => {
   try {
+    const existing = await Maintenance.findById(req.params.id);
+    if (!existing) return res.status(404).json({ message: 'Maintenance request not found' });
+
+    let updates = { ...req.body };
+    if (req.user && req.user.role === 'resident') {
+      const resident = await Resident.findOne({ userId: req.user._id || req.user.id });
+      if (!resident || existing.resident.toString() !== resident._id.toString()) {
+        return res.status(403).json({ message: 'Access denied: You can only update your own maintenance requests' });
+      }
+      // Residents cannot alter workflow status or assigned staff
+      delete updates.status;
+      delete updates.assignedTo;
+      delete updates.resident;
+    }
+
     const maintenance = await Maintenance.findByIdAndUpdate(
       req.params.id,
-      req.body,
+      updates,
       { new: true, runValidators: true }
     );
-    if (!maintenance) return res.status(404).json({ message: 'Maintenance request not found' });
     res.status(200).json(maintenance);
   } catch (error) {
     res.status(400).json({ message: error.message });
@@ -91,8 +120,18 @@ exports.updateMaintenanceStatus = async (req, res) => {
     
     // Notify resident
     try {
-      if (maintenance.resident && maintenance.resident.userId) {
-         await createNotification(maintenance.resident.userId, 'Maintenance Status Updated', `Your request "${maintenance.title}" is now ${status}.`, 'info', maintenance._id, 'Maintenance');
+      if (maintenance.resident) {
+        let userDoc = null;
+        if (maintenance.resident.userId) {
+          userDoc = await User.findById(maintenance.resident.userId);
+        }
+        if (userDoc) {
+          await notificationService.notifyMaintenanceStatusUpdated({
+            maintenance,
+            user: userDoc,
+            newStatus: status
+          });
+        }
       }
     } catch (err) {
       console.error('Failed to send notification', err);

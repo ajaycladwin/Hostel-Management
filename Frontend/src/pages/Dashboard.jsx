@@ -4,7 +4,7 @@ import api, { handleApiError } from '../services/api';
 import { 
   Users, Home, DoorClosed, DoorOpen, DollarSign, Receipt, Wrench, 
   UserPlus, Bed, FileText, AlertCircle, Loader2, LogOut, Calendar, 
-  Activity, Clock
+  Activity, Clock, TrendingDown, TrendingUp
 } from 'lucide-react';
 
 const Dashboard = () => {
@@ -119,32 +119,52 @@ const Dashboard = () => {
 
         {/* Statistics Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+          {(user.role === 'admin' || user.role === 'staff') && (
+            <StatCard 
+              icon={Users} label="Total Residents" value={stats.totalResidents || 0} 
+              subtitle="Active in hostel" iconBg="bg-blue-100" iconColor="text-blue-600" stripColor="bg-blue-500" 
+            />
+          )}
           <StatCard 
-            icon={Users} label="Total Residents" value={stats.totalResidents} 
-            subtitle="Active in hostel" iconBg="bg-blue-100" iconColor="text-blue-600" stripColor="bg-blue-500" 
-          />
-          <StatCard 
-            icon={Home} label="Total Rooms" value={stats.totalRooms} 
+            icon={Home} label="Total Rooms" value={stats.totalRooms || 0} 
             subtitle="Total capacity" iconBg="bg-indigo-100" iconColor="text-indigo-600" stripColor="bg-indigo-500" 
           />
           <StatCard 
-            icon={DoorClosed} label="Occupied Rooms" value={stats.occupiedRooms} 
+            icon={DoorClosed} label="Occupied Rooms" value={stats.occupiedRooms || 0} 
             subtitle="Currently in use" iconBg="bg-purple-100" iconColor="text-purple-600" stripColor="bg-purple-500" 
           />
           <StatCard 
-            icon={DoorOpen} label="Available Rooms" value={stats.availableRooms} 
+            icon={DoorOpen} label="Available Rooms" value={stats.availableRooms || 0} 
             subtitle="Ready for allocation" iconBg="bg-emerald-100" iconColor="text-emerald-600" stripColor="bg-emerald-500" 
           />
+          {user.role === 'admin' && (
+            <>
+              <StatCard 
+                icon={DollarSign} label="Total Revenue" value={`$${(stats.totalRevenue || 0).toLocaleString()}`} 
+                subtitle="Verified collections" iconBg="bg-green-100" iconColor="text-green-600" stripColor="bg-green-500" 
+              />
+              {stats.totalExpenses !== undefined && (
+                <>
+                  <StatCard 
+                    icon={TrendingDown} label="Total Expenses" value={`$${(stats.totalExpenses || 0).toLocaleString()}`} 
+                    subtitle="Operational costs" iconBg="bg-rose-100" iconColor="text-rose-600" stripColor="bg-rose-500" 
+                  />
+                  <StatCard 
+                    icon={TrendingUp} label="Net Profit" value={`$${(stats.netProfit || 0).toLocaleString()}`} 
+                    subtitle="Revenue minus Expenses" iconBg="bg-emerald-100" iconColor="text-emerald-600" stripColor="bg-emerald-500" 
+                  />
+                </>
+              )}
+            </>
+          )}
+          {stats.pendingBills !== undefined && (
+            <StatCard 
+              icon={Receipt} label="Pending Bills" value={stats.pendingBills} 
+              subtitle="Awaiting payment" iconBg="bg-orange-100" iconColor="text-orange-600" stripColor="bg-orange-500" 
+            />
+          )}
           <StatCard 
-            icon={DollarSign} label="Total Revenue" value={`$${(stats.totalRevenue || 0).toLocaleString()}`} 
-            subtitle="This month" iconBg="bg-green-100" iconColor="text-green-600" stripColor="bg-green-500" 
-          />
-          <StatCard 
-            icon={Receipt} label="Pending Bills" value={stats.pendingBills} 
-            subtitle="Awaiting payment" iconBg="bg-orange-100" iconColor="text-orange-600" stripColor="bg-orange-500" 
-          />
-          <StatCard 
-            icon={Wrench} label="Pending Maintenance" value={stats.pendingMaintenance} 
+            icon={Wrench} label="Pending Maintenance" value={stats.pendingMaintenance || 0} 
             subtitle="Unresolved issues" iconBg="bg-rose-100" iconColor="text-rose-600" stripColor="bg-rose-500" 
           />
         </div>
@@ -188,10 +208,14 @@ const Dashboard = () => {
           <div className="bg-white rounded-2xl p-8 shadow-[0_4px_20px_rgb(0,0,0,0.03)] border border-gray-100">
             <h2 className="text-xl font-extrabold text-gray-900 mb-6">Quick Actions</h2>
             <div className="grid grid-cols-1 gap-4">
-              <ActionButton icon={UserPlus} label="Add Resident" />
-              <ActionButton icon={Bed} label="Allocate Room" />
-              <ActionButton icon={Wrench} label="Raise Maintenance" />
-              <ActionButton icon={FileText} label="Generate Bill" />
+              {(user.role === 'admin' || user.role === 'staff') && (
+                <>
+                  <ActionButton icon={UserPlus} label="Add Resident" onClick={() => navigate('/residents')} />
+                  <ActionButton icon={Bed} label="Allocate Room" onClick={() => navigate('/rooms')} />
+                </>
+              )}
+              <ActionButton icon={Wrench} label="Raise Maintenance" onClick={() => navigate('/maintenance')} />
+              <ActionButton icon={FileText} label={user.role === 'resident' ? 'View Bills & Plans' : 'Generate Bill'} onClick={() => navigate('/billing')} />
             </div>
           </div>
 
@@ -220,18 +244,21 @@ const Dashboard = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {recentMaintenance.slice(0, 5).map((req, i) => (
-                      <tr key={i} className="hover:bg-gray-50/50 transition-colors group">
+                    {recentMaintenance.slice(0, 5).map((req, i) => {
+                      const residentName = req.resident?.userId?.name || req.resident?.registerNumber || (typeof req.resident === 'string' ? req.resident : user.name) || 'Unknown';
+                      const roomNum = req.room?.roomNumber || (typeof req.room === 'string' ? req.room : 'N/A');
+                      return (
+                      <tr key={req._id || i} className="hover:bg-gray-50/50 transition-colors group">
                         <td className="px-6 py-4">
                           <div className="flex items-center gap-3">
                             <div className="w-8 h-8 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center font-bold text-xs">
-                              {(req.resident || 'U').charAt(0)}
+                              {residentName.charAt(0).toUpperCase()}
                             </div>
-                            <span className="text-gray-900 font-semibold">{req.resident || 'Unknown'}</span>
+                            <span className="text-gray-900 font-semibold">{residentName}</span>
                           </div>
                         </td>
-                        <td className="px-6 py-4 text-gray-600 font-medium">{req.room || 'N/A'}</td>
-                        <td className="px-6 py-4 text-gray-800 font-medium">{req.issue || 'General Maintenance'}</td>
+                        <td className="px-6 py-4 text-gray-600 font-medium">{roomNum}</td>
+                        <td className="px-6 py-4 text-gray-800 font-medium">{req.title || req.issue || 'General Maintenance'}</td>
                         <td className="px-6 py-4">
                           <span className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-bold uppercase tracking-wider ${
                             req.priority?.toLowerCase() === 'high' ? 'bg-red-50 text-red-700 border border-red-100' :
@@ -254,7 +281,8 @@ const Dashboard = () => {
                           </span>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -295,8 +323,10 @@ const StatCard = ({ icon: Icon, label, value, subtitle, iconBg, iconColor, strip
   </div>
 );
 
-const ActionButton = ({ icon: Icon, label }) => (
+const ActionButton = ({ icon: Icon, label, onClick }) => (
   <button 
+    type="button"
+    onClick={onClick}
     className="w-full bg-white border border-gray-200 rounded-xl p-4 flex items-center gap-4 hover:border-indigo-400 hover:shadow-md transition-all duration-300 group text-left focus:outline-none focus:ring-2 focus:ring-indigo-500"
   >
     <div className="bg-gray-50 text-gray-500 p-2.5 rounded-lg group-hover:bg-indigo-50 group-hover:text-indigo-600 transition-colors duration-300">

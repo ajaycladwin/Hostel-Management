@@ -38,3 +38,11 @@ Thumbs.db
 *.njsproj
 *.sln
 *.sw?
+
+# Database Backups & Archives
+backups/
+Backend/backups/
+*.dump
+*.archive
+*.archive.gz
+*.json.gz

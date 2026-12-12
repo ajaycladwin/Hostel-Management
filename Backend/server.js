@@ -1,12 +1,14 @@
-require('dotenv').config();
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 const express = require("express");
 const cors = require("cors");
 const connectDB = require("./config/db");
+const backupService = require("./services/backupService");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Connect to database and seed initial admin if database is empty
+// Connect to database, seed initial admin if empty, then start HTTP server
 connectDB().then(async () => {
   const User = require('./models/User');
   const bcrypt = require('bcryptjs');
@@ -29,6 +31,11 @@ connectDB().then(async () => {
   } catch (error) {
     console.error('Error creating default admin user:', error);
   }
+
+  backupService.startScheduledBackups();
+  app.listen(PORT, () => {
+    console.log(`Server running on port ${PORT}`);
+  });
 });
 
 // Configure CORS for production and development
@@ -99,21 +106,22 @@ const residentRoutes = require('./routes/residentRoutes');
 const roomRoutes = require('./routes/roomRoutes');
 const maintenanceRoutes = require('./routes/maintenanceRoutes');
 const billRoutes = require('./routes/billRoutes');
+const paymentPlanRoutes = require('./routes/paymentPlanRoutes');
+const expenseRoutes = require('./routes/expenseRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const authRoutes = require('./routes/authRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
+const backupRoutes = require('./routes/backupRoutes');
 const { protect, authorizeRoles } = require('./middleware/authMiddleware');
 
 app.use('/api/auth', authRoutes);
 app.use('/api/users', protect, authorizeRoles('admin', 'staff'), userRoutes);
-app.use('/api/residents', protect, authorizeRoles('admin', 'staff'), residentRoutes);
+app.use('/api/residents', protect, residentRoutes);
 app.use('/api/rooms', protect, authorizeRoles('admin', 'staff'), roomRoutes);
 app.use('/api/maintenance', protect, authorizeRoles('admin', 'staff', 'resident'), maintenanceRoutes);
 app.use('/api/bills', protect, authorizeRoles('admin', 'staff', 'resident'), billRoutes);
+app.use('/api/payment-plans', protect, paymentPlanRoutes);
+app.use('/api/expenses', protect, expenseRoutes);
 app.use('/api/reports', protect, reportRoutes);
 app.use('/api/notifications', protect, notificationRoutes);
-
-// Start server
-app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
-});
+app.use('/api/backups', protect, backupRoutes);

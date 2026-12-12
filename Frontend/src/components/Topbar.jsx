@@ -49,6 +49,13 @@ const Topbar = () => {
     } catch (err) {}
   };
 
+  const markAllAsRead = async () => {
+    try {
+      await api.patch('/notifications/read-all');
+      setNotifications(prev => prev.map(n => ({ ...n, read: true })));
+    } catch (err) {}
+  };
+
   return (
     <header className="h-16 bg-white border-b border-gray-200 flex items-center justify-between px-6 shadow-sm">
       <div className="flex items-center gap-4">
@@ -75,9 +82,20 @@ const Topbar = () => {
 
           {showNotifications && (
             <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-xl border border-gray-100 z-50 overflow-hidden">
-              <div className="p-4 border-b border-gray-100">
-                <h3 className="font-bold text-gray-800">Notifications</h3>
-                <p className="text-xs text-gray-400 mt-0.5">{unreadCount} unread</p>
+              <div className="p-4 border-b border-gray-100 flex items-center justify-between">
+                <div>
+                  <h3 className="font-bold text-gray-800">Notifications</h3>
+                  <p className="text-xs text-gray-400 mt-0.5">{unreadCount} unread</p>
+                </div>
+                {unreadCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={markAllAsRead}
+                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-700"
+                  >
+                    Mark all read
+                  </button>
+                )}
               </div>
               <div className="max-h-64 overflow-y-auto">
                 {notifications.length === 0 ? (

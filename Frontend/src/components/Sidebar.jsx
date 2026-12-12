@@ -8,7 +8,9 @@ import {
   Receipt, 
   FileText, 
   UserCircle,
-  LogOut
+  LogOut,
+  CreditCard,
+  Database
 } from 'lucide-react';
 
 const Sidebar = () => {
@@ -25,7 +27,9 @@ const Sidebar = () => {
     { name: 'Rooms', path: '/rooms', icon: <Bed size={20} />, roles: ['admin', 'staff'] },
     { name: 'Maintenance', path: '/maintenance', icon: <Wrench size={20} />, roles: ['admin', 'staff', 'resident'] },
     { name: 'Billing', path: '/billing', icon: <Receipt size={20} />, roles: ['admin', 'staff', 'resident'] },
+    { name: 'Expenses', path: '/expenses', icon: <CreditCard size={20} />, roles: ['admin'] },
     { name: 'Reports', path: '/reports', icon: <FileText size={20} />, roles: ['admin', 'staff'] },
+    { name: 'Backups', path: '/backups', icon: <Database size={20} />, roles: ['admin'] },
     { name: 'Profile', path: '/profile', icon: <UserCircle size={20} />, roles: ['admin', 'staff', 'resident'] },
   ];
 

@@ -145,12 +145,24 @@ docker compose ps
 | `PORT` | Auto | Cloud port (defaults to 5000) | `5000` |
 | `NODE_ENV` | Yes | App environment | `production` |
 | `MONGO_URI` | Yes | MongoDB connection string | `mongodb+srv://user:pass@cluster.mongodb.net/hostelpro` |
-| `JWT_SECRET` | Yes | Random secure secret | `a8d6f9e2b4c1037...` |
+| `JWT_SECRET` | Yes | Random secure secret (min 32 chars) | `a8d6f9e2b4c1037...` |
 | `CLIENT_URL` | Yes | Allowed frontend origin(s) | `https://app.example.com` or comma-separated list |
 | `ADMIN_EMAIL` | Optional | Initial seeded admin email | `admin@hostelpro.com` |
 | `ADMIN_PASSWORD` | Optional | Initial seeded admin password | `securepassword123` |
 | `RAZORPAY_KEY_ID` | Optional | Razorpay key for payments | `rzp_live_xxxxxxxx` |
 | `RAZORPAY_KEY_SECRET` | Optional | Razorpay secret | `xxxxxxxxxxxxxxxx` |
+| `SMTP_HOST` | Optional | SMTP host for email notifications | `smtp.gmail.com` |
+| `SMTP_PORT` | Optional | SMTP port | `587` |
+| `SMTP_SECURE` | Optional | Use SSL (port 465) | `false` |
+| `SMTP_USER` | Optional | SMTP username / email | `notifications@hostelpro.com` |
+| `SMTP_PASS` | Optional | SMTP app password | `app_password_here` |
+| `EMAIL_FROM` | Optional | Outgoing email sender label | `"HostelPro <no-reply@hostelpro.com>"` |
+| `TWILIO_ACCOUNT_SID` | Optional | Twilio account SID for SMS | `ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx` |
+| `TWILIO_AUTH_TOKEN` | Optional | Twilio auth token | `xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx` |
+| `TWILIO_PHONE_NUMBER` | Optional | Outgoing Twilio phone number | `+1234567890` |
+| `BACKUP_DIR` | Optional | Local path for backups | `./backups` |
+| `BACKUP_RETENTION_DAYS` | Optional | Retention window (days) | `7` |
+| `BACKUP_SCHEDULE_ENABLED` | Optional | Enable cron backup schedule | `false` |
 
 ### Frontend (`Frontend/.env`)
 | Variable | Required | Description | Example |

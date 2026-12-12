@@ -24,7 +24,6 @@ const Login = () => {
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
-  const [regRole, setRegRole] = useState('resident');
   
   const [regErrors, setRegErrors] = useState({});
   const [regApiError, setRegApiError] = useState('');
@@ -92,11 +91,11 @@ const Login = () => {
   // --- Registration Logic ---
   const validateRegistration = () => {
     const newErrors = {};
-    if (!regFullName) newErrors.fullName = 'Full Name is required';
+    if (!regFullName.trim()) newErrors.fullName = 'Full Name is required';
     
-    if (!regEmail) {
+    if (!regEmail.trim()) {
       newErrors.email = 'Email is required';
-    } else if (!/\S+@\S+\.\S+/.test(regEmail)) {
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(regEmail.trim())) {
       newErrors.email = 'Email address is invalid';
     }
     
@@ -127,28 +126,25 @@ const Login = () => {
     setRegIsLoading(true);
 
     try {
-      console.log('Sending registration request:', { email: regEmail, name: regFullName, role: regRole });
+      const normalizedEmail = regEmail.trim();
       const response = await api.post('/auth/register', {
-        name: regFullName,
-        email: regEmail,
+        name: regFullName.trim(),
+        email: normalizedEmail,
         password: regPassword,
-        role: regRole
+        role: 'resident'
       });
-
-      console.log('Registration response status:', response.status);
-      console.log('Registration response data:', response.data);
 
       // On Success
       setIsModalOpen(false);
+      setApiError('');
       setApiSuccess('Account created successfully! Please sign in.');
-      setEmail(regEmail); // Auto-fill login email
+      setEmail(normalizedEmail); // Auto-fill login email
       
       // Reset registration form
       setRegFullName('');
       setRegEmail('');
       setRegPassword('');
       setRegConfirmPassword('');
-      setRegRole('resident');
       
     } catch (error) {
       console.error('Registration error caught:', error);
@@ -376,7 +372,12 @@ const Login = () => {
                 <p className="text-sm text-gray-600 font-medium">
                   Don't have an account?{' '}
                   <button 
-                    onClick={() => setIsModalOpen(true)}
+                    type="button"
+                    onClick={() => {
+                      setRegApiError('');
+                      setRegErrors({});
+                      setIsModalOpen(true);
+                    }}
                     className="font-bold text-indigo-600 hover:text-indigo-500 transition-colors ml-1 focus:outline-none focus:underline"
                   >
                     Create Account
@@ -513,26 +514,6 @@ const Login = () => {
                           />
                         </div>
                         {regErrors.confirmPassword && <p className="mt-1.5 text-xs text-red-600 font-medium">{regErrors.confirmPassword}</p>}
-                      </div>
-
-                      {/* Role */}
-                      <div>
-                        <label className="block text-sm font-semibold text-gray-700 mb-1.5">Select Role</label>
-                        <div className="relative group">
-                          <select
-                            className="appearance-none block w-full pl-4 pr-10 py-3 border border-gray-200 bg-gray-50/50 hover:bg-gray-100 focus:bg-white rounded-2xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm cursor-pointer transition-all duration-200 font-medium text-gray-700"
-                            value={regRole}
-                            onChange={(e) => setRegRole(e.target.value)}
-                          >
-                            <option value="resident">Resident</option>
-                            <option value="staff">Staff</option>
-                          </select>
-                          <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-4 text-gray-500 group-hover:text-indigo-500 transition-colors">
-                            <svg className="h-5 w-5 fill-current" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
-                              <path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z" />
-                            </svg>
-                          </div>
-                        </div>
                       </div>
 
                       <div className="pt-6 mt-6 border-t border-gray-100">

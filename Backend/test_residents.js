@@ -4,19 +4,26 @@ async function runTests() {
   const baseUrl = 'http://localhost:5000/api';
   
   try {
-    // 1. Register or Login to get token
-    console.log('Testing Login/Register...');
-    const randomEmail = `testuser_${Date.now()}@test.com`;
-    let authRes = await fetch(`${baseUrl}/auth/register`, {
+    // 1. Login as admin to get token
+    console.log('Testing Admin Login...');
+    const adminEmail = process.env.ADMIN_EMAIL || 'ajay@gmail.com';
+    const adminPassword = process.env.ADMIN_PASSWORD || '123456';
+    let authRes = await fetch(`${baseUrl}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Test User', email: randomEmail, password: 'password123', role: 'admin' })
+      body: JSON.stringify({ email: adminEmail, password: adminPassword })
     });
     
     let authData = await authRes.json();
     if (!authRes.ok) {
-        console.log('Register failed, trying login...');
-        // try login if email exists (though we made it random)
+      // Fallback: register resident if admin not available
+      const randomEmail = `testuser_${Date.now()}@test.com`;
+      authRes = await fetch(`${baseUrl}/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Test User', email: randomEmail, password: 'password123', role: 'resident' })
+      });
+      authData = await authRes.json();
     }
     
     const token = authData.token;
