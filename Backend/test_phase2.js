@@ -12,8 +12,6 @@ const mongoose = require('mongoose');
 // Configure test environment variables
 process.env.PORT = '5098';
 process.env.JWT_SECRET = 'testjwtsecret12345678901234567890!';
-process.env.RAZORPAY_KEY_ID = 'rzp_test_mockKeyId98765';
-process.env.RAZORPAY_KEY_SECRET = 'secretTestKeyForHmacSha256Verification987!';
 process.env.ADMIN_EMAIL = 'admin_phase2@test.com';
 process.env.ADMIN_PASSWORD = 'password123';
 process.env.CLIENT_URL = 'http://localhost:5173';
@@ -342,115 +340,42 @@ async function runAllPhase2Tests() {
       `Status: ${dupPlanRes.status}, Message: "${dupPlanRes.data?.message}"`
     );
 
-    // 7. Resident can initiate payment for an eligible installment
-    // Mock Razorpay instance order by setting orderId directly on installment
-    const inst1OrderId = `order_inst1_${Date.now()}`;
-    await PaymentPlan.updateOne(
-      { _id: plan1._id, 'installments.installmentNumber': 1 },
-      { $set: { 'installments.$.razorpayOrderId': inst1OrderId } }
-    );
-
-    // Test resident initiating for another resident's installment -> 403
-    const res2OtherInstRes = await request(`/payment-plans/${plan1._id}/installments/1/create-order`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${res2Token}` }
+    // 7. Internal academic payment simulation validates installment ownership.
+    const keyForInstallment = () => crypto.randomUUID();
+    const res2OtherInstRes = await request(`/payment-plans/${plan1._id}/installments/1/pay`, {
+      method: 'POST', headers: { Authorization: `Bearer ${res2Token}` },
+      body: { paymentMethod: 'UPI', idempotencyKey: keyForInstallment() }
     });
-    recordTest(
-      '7. Resident cannot initiate payment for another resident\'s installment (403)',
-      res2OtherInstRes.status === 403,
-      `Status: ${res2OtherInstRes.status}`
-    );
+    recordTest("7. Resident cannot pay another resident's installment (403)", res2OtherInstRes.status === 403, `Status: ${res2OtherInstRes.status}`);
 
-    // 8. Invalid Razorpay signatures are rejected
-    const invalidSigRes = await request(`/payment-plans/${plan1._id}/installments/1/verify-payment`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${res1Token}` },
-      body: {
-        razorpay_order_id: inst1OrderId,
-        razorpay_payment_id: 'pay_inst1_fake',
-        razorpay_signature: 'invalid_cryptographic_signature_abc123'
-      }
+    const installmentKey = keyForInstallment();
+    const payInst1 = await request(`/payment-plans/${plan1._id}/installments/1/pay`, {
+      method: 'POST', headers: { Authorization: `Bearer ${res1Token}` },
+      body: { paymentMethod: 'UPI', idempotencyKey: installmentKey }
     });
-    const planAfterInvalid = await PaymentPlan.findById(plan1._id);
-    const inst1AfterInvalid = planAfterInvalid.installments.find(i => i.installmentNumber === 1);
-    recordTest(
-      '8. Invalid Razorpay signatures are rejected and do not mark installment as paid',
-      invalidSigRes.status === 400 && inst1AfterInvalid.status === 'Pending',
-      `Status: ${invalidSigRes.status}, Installment Status: "${inst1AfterInvalid.status}"`
-    );
-
-    // 9. Successful test-mode payment updates the installment and bill correctly
-    const validInst1PayId = `pay_inst1_valid_${Date.now()}`;
-    const validInst1Sig = crypto
-      .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
-      .update(`${inst1OrderId}|${validInst1PayId}`)
-      .digest('hex');
-
-    const validInst1Verify = await request(`/payment-plans/${plan1._id}/installments/1/verify-payment`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${res1Token}` },
-      body: {
-        razorpay_order_id: inst1OrderId,
-        razorpay_payment_id: validInst1PayId,
-        razorpay_signature: validInst1Sig
-      }
-    });
-
     const planAfterInst1 = await PaymentPlan.findById(plan1._id);
     const bill1AfterInst1 = await Bill.findById(bill1._id);
     const inst1AfterValid = planAfterInst1.installments.find(i => i.installmentNumber === 1);
-
     recordTest(
-      '9. Successful payment updates installment, plan balances, and parent bill to Partially Paid',
-      validInst1Verify.status === 200 &&
-      inst1AfterValid.status === 'Paid' &&
-      planAfterInst1.amountPaid === 333.33 &&
-      planAfterInst1.remainingBalance === 666.67 &&
-      bill1AfterInst1.paymentStatus === 'Partially Paid',
-      `Inst 1 Status: "${inst1AfterValid.status}", Plan Balance: $${planAfterInst1.remainingBalance}, Bill Status: "${bill1AfterInst1.paymentStatus}"`
+      '8. Recorded installment updates plan balances and bill status',
+      payInst1.status === 201 && inst1AfterValid.status === 'Paid' && planAfterInst1.amountPaid === 333.33 && planAfterInst1.remainingBalance === 666.67 && bill1AfterInst1.paymentStatus === 'Partially Paid',
+      `Status: ${payInst1.status}; plan balance: ${planAfterInst1.remainingBalance}; bill: ${bill1AfterInst1.paymentStatus}`
     );
 
-    // 10. Duplicate payment attempts do not create duplicate successful payments
-    const dupPayInst1Res = await request(`/payment-plans/${plan1._id}/installments/1/verify-payment`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${res1Token}` },
-      body: {
-        razorpay_order_id: inst1OrderId,
-        razorpay_payment_id: `pay_inst1_dup_${Date.now()}`,
-        razorpay_signature: 'dummy'
-      }
+    const replayInst1 = await request(`/payment-plans/${plan1._id}/installments/1/pay`, {
+      method: 'POST', headers: { Authorization: `Bearer ${res1Token}` },
+      body: { paymentMethod: 'UPI', idempotencyKey: installmentKey }
     });
-    recordTest(
-      '10. Duplicate payment attempt on already paid installment is rejected',
-      dupPayInst1Res.status === 400 && dupPayInst1Res.data?.message?.includes('already paid'),
-      `Status: ${dupPayInst1Res.status}, Message: "${dupPayInst1Res.data?.message}"`
-    );
+    recordTest('9. Duplicate request replays one recorded installment', replayInst1.status === 200 && replayInst1.data?.replayed === true, `Status: ${replayInst1.status}`);
 
-    // 10b. Duplicate payment ID reuse is rejected
-    const inst2OrderId = `order_inst2_${Date.now()}`;
-    await PaymentPlan.updateOne(
-      { _id: plan1._id, 'installments.installmentNumber': 2 },
-      { $set: { 'installments.$.razorpayOrderId': inst2OrderId } }
-    );
-    const reusedSig = crypto
-      .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
-      .update(`${inst2OrderId}|${validInst1PayId}`)
-      .digest('hex');
-
-    const dupPayIdRes = await request(`/payment-plans/${plan1._id}/installments/2/verify-payment`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${res1Token}` },
-      body: {
-        razorpay_order_id: inst2OrderId,
-        razorpay_payment_id: validInst1PayId,
-        razorpay_signature: reusedSig
-      }
+    const payInst2 = await request(`/payment-plans/${plan1._id}/installments/2/pay`, {
+      method: 'POST', headers: { Authorization: `Bearer ${res1Token}` },
+      body: { paymentMethod: 'Card', idempotencyKey: keyForInstallment() }
     });
-    recordTest(
-      '10b. Reusing already-recorded payment ID is rejected as duplicate payment',
-      dupPayIdRes.status === 400 && dupPayIdRes.data?.message?.includes('already been processed'),
-      `Status: ${dupPayIdRes.status}, Message: "${dupPayIdRes.data?.message}"`
-    );
+    const planAfterInst2 = await PaymentPlan.findById(plan1._id);
+    const billAfterInst2 = await Bill.findById(bill1._id);
+    const inst2After = planAfterInst2.installments.find(i => i.installmentNumber === 2);
+    recordTest('10. A second eligible installment is recorded and balances update', payInst2.status === 201 && inst2After.status === 'Paid' && billAfterInst2.paymentStatus === 'Partially Paid', `Status: ${payInst2.status}; plan balance: ${planAfterInst2.remainingBalance}`);
 
     // -------------------------------------------------------------
     // PART B — ROOM CHANGE HISTORY TESTS

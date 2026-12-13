@@ -15,25 +15,31 @@ const paymentSchema = new mongoose.Schema({
     type: Number,
     required: true
   },
-  gateway: {
+  paymentMethod: {
     type: String,
-    enum: ['Razorpay', 'Cash', 'Bank Transfer'],
-    default: 'Razorpay'
+    enum: ['UPI', 'Card', 'Net Banking', 'Cash', 'Bank Transfer'],
+    required: true
   },
-  gatewayOrderId: {
+  transactionReference: {
     type: String
   },
-  gatewayPaymentId: {
+  idempotencyKey: {
     type: String
   },
   status: {
     type: String,
-    enum: ['Pending', 'Success', 'Failed'],
-    default: 'Pending'
+    enum: ['Pending', 'Recorded', 'Success', 'Failed'],
+    default: 'Recorded'
   },
   paidAt: {
     type: Date
   }
 }, { timestamps: true });
+
+paymentSchema.index(
+  { idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } }
+);
+paymentSchema.index({ transactionReference: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model('Payment', paymentSchema);

@@ -43,7 +43,7 @@ const notificationSchema = new mongoose.Schema({
     email: {
       status: {
         type: String,
-        enum: ['sent', 'failed', 'skipped', 'unconfigured', 'disabled'],
+        enum: ['sent', 'failed', 'skipped', 'unconfigured', 'disabled', 'test_mode', 'pending'],
         default: 'skipped'
       },
       messageId: { type: String, default: null },
@@ -53,7 +53,7 @@ const notificationSchema = new mongoose.Schema({
     sms: {
       status: {
         type: String,
-        enum: ['sent', 'failed', 'skipped', 'unconfigured', 'disabled'],
+        enum: ['sent', 'failed', 'skipped', 'unconfigured', 'disabled', 'test_mode', 'pending'],
         default: 'skipped'
       },
       messageId: { type: String, default: null },
@@ -72,5 +72,9 @@ const notificationSchema = new mongoose.Schema({
 // Optimize queries
 notificationSchema.index({ user: 1, createdAt: -1 });
 notificationSchema.index({ user: 1, eventId: 1 });
+notificationSchema.index(
+  { eventId: 1, user: 1 },
+  { unique: true, partialFilterExpression: { eventId: { $type: 'string' } } }
+);
 
 module.exports = mongoose.model('Notification', notificationSchema);

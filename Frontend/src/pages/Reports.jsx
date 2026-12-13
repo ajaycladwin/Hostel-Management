@@ -244,7 +244,7 @@ const Reports = () => {
                 <h3 className="text-2xl font-bold text-indigo-600 mt-1">
                   ${(financialSummary?.totalRevenue || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </h3>
-                <span className="text-xs text-emerald-600 font-medium mt-1 inline-block">Verified payments only</span>
+                <span className="text-xs text-emerald-600 font-medium mt-1 inline-block">Recorded simulated payments</span>
               </div>
               <div className="w-12 h-12 bg-indigo-50 text-indigo-600 rounded-xl flex items-center justify-center">
                 <DollarSign size={24} />
@@ -321,7 +321,7 @@ const Reports = () => {
                   <div className="h-full flex flex-col items-center justify-center text-gray-400">
                     <TrendingUp size={40} className="mb-2 opacity-30" />
                     <p>No monthly comparison data available</p>
-                    <p className="text-xs mt-1">Verified payments and expenses will populate this chart</p>
+                    <p className="text-xs mt-1">Recorded simulated payments and expenses will populate this chart</p>
                   </div>
                 )}
               </div>

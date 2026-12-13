@@ -149,8 +149,6 @@ docker compose ps
 | `CLIENT_URL` | Yes | Allowed frontend origin(s) | `https://app.example.com` or comma-separated list |
 | `ADMIN_EMAIL` | Optional | Initial seeded admin email | `admin@hostelpro.com` |
 | `ADMIN_PASSWORD` | Optional | Initial seeded admin password | `securepassword123` |
-| `RAZORPAY_KEY_ID` | Optional | Razorpay key for payments | `rzp_live_xxxxxxxx` |
-| `RAZORPAY_KEY_SECRET` | Optional | Razorpay secret | `xxxxxxxxxxxxxxxx` |
 | `SMTP_HOST` | Optional | SMTP host for email notifications | `smtp.gmail.com` |
 | `SMTP_PORT` | Optional | SMTP port | `587` |
 | `SMTP_SECURE` | Optional | Use SSL (port 465) | `false` |
@@ -160,9 +158,13 @@ docker compose ps
 | `TWILIO_ACCOUNT_SID` | Optional | Twilio account SID for SMS | `ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx` |
 | `TWILIO_AUTH_TOKEN` | Optional | Twilio auth token | `xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx` |
 | `TWILIO_PHONE_NUMBER` | Optional | Outgoing Twilio phone number | `+1234567890` |
-| `BACKUP_DIR` | Optional | Local path for backups | `./backups` |
+| `DEFAULT_COUNTRY_CODE` | Optional | Prefix for domestic phone numbers | `+91` |
+| `SMS_MODE` | Optional | Set to `test` to explicitly disable external SMS delivery | `test` |
+| `BILL_REMINDER_DAYS_BEFORE` | Optional | Upcoming due-date reminder window | `3` |
+| `NOTIFICATION_REMINDER_INTERVAL_MINUTES` | Optional | Reminder scan interval | `60` |
+| `BACKUP_DIR` | Optional | Private directory for backup archives; set this to the persistent disk mount path | `./backups` |
 | `BACKUP_RETENTION_DAYS` | Optional | Retention window (days) | `7` |
-| `BACKUP_SCHEDULE_ENABLED` | Optional | Enable cron backup schedule | `false` |
+| `BACKUP_SCHEDULE_ENABLED` | Optional | Enable an in-process backup every 24 hours | `false` |
 
 ### Frontend (`Frontend/.env`)
 | Variable | Required | Description | Example |
@@ -173,8 +175,24 @@ docker compose ps
 
 ## 6. Initial Admin Login
 
+### Email and SMS notifications
+
+Set SMTP credentials only in the backend environment (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, and optionally `EMAIL_FROM`). Configure Twilio using `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_PHONE_NUMBER`. Set `SMS_MODE=test` to disable SMS sending; this mode records a test-mode outcome and never claims a message was delivered. To enable external SMS, set `SMS_MODE=live` and provide valid Twilio credentials. Never place provider credentials in frontend variables.
+
+The backend starts a reminder scan after MongoDB connects and repeats it every `NOTIFICATION_REMINDER_INTERVAL_MINUTES`. It selects unpaid or partially paid bills due within `BILL_REMINDER_DAYS_BEFORE`; a persisted unique notification event key prevents duplicate reminders across restarts and concurrent instances. Failed provider delivery is recorded without rolling back the originating hostel operation. Provider credentials and reminder settings must also be configured in the deployed backend service.
+
 When the backend starts up for the first time with an empty database:
 - It automatically seeds an initial admin account:
   - **Email**: `ADMIN_EMAIL` (default: `admin@hostelpro.com` or `ajay@gmail.com`)
   - **Password**: `ADMIN_PASSWORD` (default: `123456`)
 - Log in through `/login` to access the admin dashboard, create rooms, manage residents, and add staff members.
+
+## Academic payment simulation
+
+No payment gateway credentials are required. Payments are internal academic records only and do not transfer real money. Deploy the backend with its existing database and authentication configuration.
+
+## Database backup and restore storage
+
+The backend discovers and backs up every non-system MongoDB collection except its own `BackupLog` metadata collection. Each record is encoded as BSON and stored in a gzip-compressed archive with a SHA-256 checksum. Archives are stored in `BACKUP_DIR` (default: `Backend/backups`), outside any static frontend directory. Admins create, verify, download, restore, and delete archives from **Backups** in the admin navigation. A real restore requires overwrite confirmation and first creates a `pre_restore` safety backup. The separate test-restore action accepts only database names prefixed `hostelpro_verify_`.
+
+The checked-in `render.yaml` config declares web services but no persistent disk. Files on an ephemeral container may disappear on deploy, restart, or instance replacement. For durable local storage, attach a persistent disk to the backend service and set `BACKUP_DIR` to its mount path. For off-host durability or multiple backend instances, copy downloaded archives to an external durable store; direct object-storage integration is not implemented. Backups are not encrypted by this feature. The current implementation buffers archive data in backend memory, so account for database size, available memory, and free disk space.

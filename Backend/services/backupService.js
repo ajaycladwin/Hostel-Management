@@ -5,464 +5,414 @@ const crypto = require('crypto');
 const mongoose = require('mongoose');
 const BackupLog = require('../models/BackupLog');
 
-// Base backup directory (outside web root)
-const BACKUP_DIR = process.env.BACKUP_DIR 
-  ? path.resolve(process.env.BACKUP_DIR) 
-  : path.join(__dirname, '..', 'backups');
+const BSON = mongoose.mongo.BSON;
+const ARCHIVE_VERSION = 2;
+const ARCHIVE_FORMAT = 'hostel-mongodb-bson';
+const BACKUP_DIR = path.resolve(process.env.BACKUP_DIR || path.join(__dirname, '..', 'backups'));
+const BACKUP_LOG_COLLECTION = BackupLog.collection.collectionName;
+const DB_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,63}$/;
+const BACKUP_ID_PATTERN = /^backup_[0-9]+_[a-f0-9]{8}$/i;
+const MANAGED_COLLECTIONS = [
+  'users', 'residents', 'rooms', 'maintenances', 'bills', 'payments',
+  'paymentplans', 'notifications', 'expenses', 'roomhistories'
+];
 
-// Ensure backup directory exists
 function ensureBackupDir() {
-  if (!fs.existsSync(BACKUP_DIR)) {
-    fs.mkdirSync(BACKUP_DIR, { recursive: true });
-  }
+  fs.mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
+  try { fs.chmodSync(BACKUP_DIR, 0o700); } catch (_) { /* Windows does not support POSIX modes. */ }
   return BACKUP_DIR;
 }
 
-/**
- * Standard collection list for Hostel Management
- */
-const MANAGED_COLLECTIONS = [
-  'users',
-  'residents',
-  'rooms',
-  'maintenances',
-  'bills',
-  'payments',
-  'paymentplans',
-  'notifications',
-  'expenses',
-  'roomhistories'
-];
-
-/**
- * Helper to serialize MongoDB documents preserving ObjectIds, Dates, and nested types
- */
-function serializeDocument(doc) {
-  return JSON.parse(JSON.stringify(doc, (key, value) => {
-    if (value instanceof Date) {
-      return { $date: value.toISOString() };
-    }
-    return value;
-  }));
+function validateBackupId(backupId) {
+  if (typeof backupId !== 'string' || !BACKUP_ID_PATTERN.test(backupId)) {
+    throw new Error('Invalid backup ID.');
+  }
 }
 
-/**
- * Helper to deserialize documents restoring ObjectIds and Dates
- */
-function deserializeDocument(doc) {
-  if (!doc || typeof doc !== 'object') return doc;
-
-  if (Array.isArray(doc)) {
-    return doc.map(deserializeDocument);
+function getBackupPath(log) {
+  if (!log || typeof log.filename !== 'string' || path.basename(log.filename) !== log.filename || !/^[a-zA-Z0-9._-]+\.json\.gz$/.test(log.filename)) {
+    throw new Error('Invalid backup filename in metadata.');
   }
-
-  const restored = {};
-  for (const [key, value] of Object.entries(doc)) {
-    if (value && typeof value === 'object') {
-      if (value.$date) {
-        restored[key] = new Date(value.$date);
-      } else if (value.$oid) {
-        restored[key] = new mongoose.Types.ObjectId(value.$oid);
-      } else {
-        restored[key] = deserializeDocument(value);
-      }
-    } else if (key === '_id' && typeof value === 'string' && mongoose.Types.ObjectId.isValid(value)) {
-      restored[key] = new mongoose.Types.ObjectId(value);
-    } else {
-      restored[key] = value;
-    }
-  }
-  return restored;
+  const resolved = path.resolve(BACKUP_DIR, log.filename);
+  if (path.dirname(resolved) !== BACKUP_DIR) throw new Error('Backup path is outside the configured storage directory.');
+  return resolved;
 }
 
-/**
- * Compute SHA-256 hash of a file or buffer
- */
-function computeChecksum(buffer) {
+function checksum(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
-/**
- * 1. Create a full database backup
- * @param {Object} options
- * @param {ObjectId} [options.triggeredBy] - User ID of administrator who triggered the backup
- * @param {string} [options.triggerType='manual'] - 'manual' | 'scheduled'
- * @returns {Promise<Object>} BackupLog document
- */
-async function createBackup(options = {}) {
-  const { triggeredBy = null, triggerType = 'manual' } = options;
-  const dir = ensureBackupDir();
+function stripIndexMetadata(index) {
+  const { ns, v, background, ready, buildUUID, ...options } = index;
+  return options;
+}
 
-  const db = mongoose.connection.db;
-  if (!db) {
-    throw new Error('Database is not connected. Cannot perform backup.');
+function restoreLegacyJsonTypes(value, key = '') {
+  if (Array.isArray(value)) return value.map(item => restoreLegacyJsonTypes(item, key));
+  if (!value || typeof value !== 'object') {
+    if (typeof value !== 'string') return value;
+    if ((key === '_id' || key.endsWith('Id') || ['resident', 'room', 'bill', 'user', 'createdBy', 'performedBy', 'payment', 'previousRoom', 'newRoom'].includes(key)) && /^[a-f0-9]{24}$/i.test(value)) {
+      return new mongoose.Types.ObjectId(value);
+    }
+    if (/(?:At|Date|^date$|^timestamp$)$/.test(key) && /^\d{4}-\d{2}-\d{2}T/.test(value)) {
+      const parsed = new Date(value);
+      if (!Number.isNaN(parsed.getTime())) return parsed;
+    }
+    return value;
   }
+  const restored = {};
+  for (const [childKey, childValue] of Object.entries(value)) restored[childKey] = restoreLegacyJsonTypes(childValue, childKey);
+  return restored;
+}
 
-  const dbName = db.databaseName || 'hostelpro';
-  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+function normalizeLegacyArchive(archive) {
+  if (archive?.manifest?.version !== '1.0.0' || !Array.isArray(archive.manifest.collections) || !archive.collections || typeof archive.collections !== 'object') {
+    throw new Error('Unsupported or invalid backup archive format.');
+  }
+  const manifestCollections = [];
+  const collections = {};
+  let totalDocuments = 0;
+  const names = new Set();
+  for (const entry of archive.manifest.collections) {
+    if (!entry || typeof entry.name !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(entry.name) || entry.name === BACKUP_LOG_COLLECTION || names.has(entry.name)) {
+      throw new Error('Invalid collection entry in legacy backup manifest.');
+    }
+    names.add(entry.name);
+    const documents = archive.collections[entry.name];
+    if (!Array.isArray(documents) || (Number.isInteger(entry.count) && entry.count !== documents.length)) {
+      throw new Error(`Invalid legacy records for collection ${entry.name}.`);
+    }
+    collections[entry.name] = {
+      documents: documents.map(document => BSON.serialize(restoreLegacyJsonTypes(document)).toString('base64')),
+      indexes: []
+    };
+    manifestCollections.push({ name: entry.name, count: documents.length });
+    totalDocuments += documents.length;
+  }
+  return {
+    manifest: {
+      ...archive.manifest,
+      format: ARCHIVE_FORMAT,
+      version: ARCHIVE_VERSION,
+      totalCollections: manifestCollections.length,
+      totalDocuments,
+      collections: manifestCollections,
+      legacyFormat: true
+    },
+    collections
+  };
+}
+
+function decodeArchive(buffer) {
+  const json = zlib.gunzipSync(buffer, { maxOutputLength: 1024 * 1024 * 1024 }).toString('utf8');
+  let archive = JSON.parse(json);
+  if (archive?.manifest?.version === '1.0.0' && !archive.manifest.format) archive = normalizeLegacyArchive(archive);
+  if (!archive?.manifest || !archive?.collections || archive.manifest.format !== ARCHIVE_FORMAT || archive.manifest.version !== ARCHIVE_VERSION) {
+    throw new Error('Unsupported or invalid backup archive format.');
+  }
+  if (!Array.isArray(archive.manifest.collections) || !Number.isInteger(archive.manifest.totalDocuments)) {
+    throw new Error('Invalid backup manifest.');
+  }
+  const names = new Set();
+  let total = 0;
+  for (const entry of archive.manifest.collections) {
+    if (!entry || typeof entry.name !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(entry.name) || entry.name.startsWith('system.') || entry.name === BACKUP_LOG_COLLECTION || names.has(entry.name)) {
+      throw new Error('Invalid collection entry in backup manifest.');
+    }
+    names.add(entry.name);
+    const data = archive.collections[entry.name];
+    if (!data || !Array.isArray(data.documents) || !Array.isArray(data.indexes) || entry.count !== data.documents.length) {
+      throw new Error(`Invalid document or index data for collection ${entry.name}.`);
+    }
+    for (const encoded of data.documents) {
+      if (typeof encoded !== 'string' || !encoded.length) throw new Error(`Invalid BSON record in collection ${entry.name}.`);
+      const bsonBytes = Buffer.from(encoded, 'base64');
+      if (bsonBytes.toString('base64') !== encoded) throw new Error(`Invalid BSON encoding in collection ${entry.name}.`);
+      const document = BSON.deserialize(bsonBytes);
+      if (!document || typeof document !== 'object' || Array.isArray(document)) throw new Error(`Invalid BSON document in collection ${entry.name}.`);
+    }
+    for (const index of data.indexes) {
+      if (!index || typeof index.name !== 'string' || !index.key || typeof index.key !== 'object') throw new Error(`Invalid index definition in collection ${entry.name}.`);
+    }
+    total += entry.count;
+  }
+  if (total !== archive.manifest.totalDocuments || names.size !== archive.manifest.totalCollections) {
+    throw new Error('Backup manifest totals do not match the archive contents.');
+  }
+  return archive;
+}
+
+async function getArchive(backupId) {
+  validateBackupId(backupId);
+  const log = await BackupLog.findOne({ backupId, status: 'completed' });
+  if (!log) throw new Error('Completed backup record not found.');
+  const filePath = getBackupPath(log);
+  const buffer = await fs.promises.readFile(filePath);
+  const actualChecksum = checksum(buffer);
+  if (log.checksumSha256 && actualChecksum !== log.checksumSha256) throw new Error('Backup checksum mismatch. The archive may be corrupted or altered.');
+  return { log, filePath, buffer, archive: decodeArchive(buffer), actualChecksum };
+}
+
+async function createBackup({ triggeredBy = null, triggerType = 'manual' } = {}) {
+  if (!mongoose.connection.db) throw new Error('Database is not connected. Cannot perform backup.');
+  if (!['manual', 'scheduled', 'pre_restore'].includes(triggerType)) throw new Error('Invalid backup trigger type.');
+  const dir = ensureBackupDir();
+  const db = mongoose.connection.db;
+  const dbName = db.databaseName;
   const backupId = `backup_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-  const filename = `${dbName}_backup_${timestamp}.json.gz`;
+  const safeDbName = dbName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 63) || 'database';
+  const filename = `${safeDbName}_backup_${new Date().toISOString().replace(/[:.]/g, '-')}_${backupId.slice(-8)}.json.gz`;
   const filePath = path.join(dir, filename);
-
-  // Initialize backup log
-  const backupLog = new BackupLog({
-    backupId,
-    filename,
-    filePath,
-    databaseName: dbName,
-    triggerType,
-    triggeredBy,
-    status: 'in_progress',
-    collections: [],
-    totalDocuments: 0
+  const temporaryPath = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const backupLog = await BackupLog.create({
+    backupId, filename, filePath, databaseName: dbName, triggerType, triggeredBy,
+    status: 'in_progress', collections: [], totalDocuments: 0
   });
-  await backupLog.save();
 
   try {
-    // 1. Discover all database collections
-    const dbCollections = await db.listCollections().toArray();
-    const existingCollectionNames = dbCollections.map(c => c.name);
+    const listed = await db.listCollections({}, { nameOnly: false }).toArray();
+    const collectionNames = listed
+      .filter(item => item.type === 'collection' && !item.name.startsWith('system.') && item.name !== BACKUP_LOG_COLLECTION)
+      .map(item => item.name)
+      .sort((a, b) => {
+        const ai = MANAGED_COLLECTIONS.indexOf(a); const bi = MANAGED_COLLECTIONS.indexOf(b);
+        if (ai >= 0 || bi >= 0) return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
+        return a.localeCompare(b);
+      });
 
-    // Target all managed collections plus any other application collections
-    const collectionsToBackup = Array.from(new Set([
-      ...MANAGED_COLLECTIONS.filter(name => existingCollectionNames.includes(name)),
-      ...existingCollectionNames.filter(name => !name.startsWith('system.') && name !== 'backuplogs')
-    ]));
-
-    const archiveData = {
+    const archive = {
       manifest: {
-        version: '1.0.0',
+        format: ARCHIVE_FORMAT,
+        version: ARCHIVE_VERSION,
         backupId,
         createdAt: new Date().toISOString(),
         database: dbName,
-        totalCollections: collectionsToBackup.length,
+        totalCollections: collectionNames.length,
+        totalDocuments: 0,
         collections: []
       },
       collections: {}
     };
+    const stats = [];
 
-    let totalDocs = 0;
-    const collectionStats = [];
-
-    // 2. Extract each collection's documents
-    for (const colName of collectionsToBackup) {
-      const col = db.collection(colName);
-      const docs = await col.find({}).toArray();
-      const count = docs.length;
-
-      totalDocs += count;
-      collectionStats.push({ name: colName, documentCount: count });
-      archiveData.manifest.collections.push({ name: colName, count });
-      archiveData.collections[colName] = docs.map(serializeDocument);
+    for (const name of collectionNames) {
+      const collection = db.collection(name);
+      const [documents, indexes] = await Promise.all([
+        collection.find({}).toArray(),
+        collection.indexes().catch(error => {
+          if (error.codeName === 'NamespaceNotFound') return [];
+          throw error;
+        })
+      ]);
+      const savedIndexes = indexes.filter(index => index.name !== '_id_').map(stripIndexMetadata);
+      archive.collections[name] = {
+        documents: documents.map(document => BSON.serialize(document).toString('base64')),
+        indexes: savedIndexes
+      };
+      archive.manifest.collections.push({ name, count: documents.length });
+      archive.manifest.totalDocuments += documents.length;
+      stats.push({ name, documentCount: documents.length });
     }
 
-    archiveData.manifest.totalDocuments = totalDocs;
+    const compressed = zlib.gzipSync(Buffer.from(JSON.stringify(archive), 'utf8'), { level: 6 });
+    const digest = checksum(compressed);
+    await fs.promises.writeFile(temporaryPath, compressed, { flag: 'wx', mode: 0o600 });
+    try { await fs.promises.chmod(temporaryPath, 0o600); } catch (_) { /* Windows does not support POSIX modes. */ }
+    await fs.promises.link(temporaryPath, filePath);
+    await fs.promises.unlink(temporaryPath);
+    const fileSizeBytes = (await fs.promises.stat(filePath)).size;
+    const retentionDays = Math.max(1, parseInt(process.env.BACKUP_RETENTION_DAYS, 10) || 7);
 
-    // 3. Compress data bundle with gzip
-    const rawJson = JSON.stringify(archiveData);
-    const compressedBuffer = zlib.gzipSync(Buffer.from(rawJson, 'utf-8'), { level: 9 });
-
-    // 4. Compute SHA-256 Checksum
-    const checksum = computeChecksum(compressedBuffer);
-
-    // 5. Write to secure storage
-    fs.writeFileSync(filePath, compressedBuffer);
-
-    const stats = fs.statSync(filePath);
-    const retentionDays = parseInt(process.env.BACKUP_RETENTION_DAYS, 10) || 7;
-    const expiresAt = new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000);
-
-    // 6. Complete backup log
     backupLog.status = 'completed';
-    backupLog.fileSizeBytes = stats.size;
-    backupLog.checksumSha256 = checksum;
-    backupLog.collections = collectionStats;
-    backupLog.totalDocuments = totalDocs;
+    backupLog.fileSizeBytes = fileSizeBytes;
+    backupLog.checksumSha256 = digest;
+    backupLog.collections = stats;
+    backupLog.totalDocuments = archive.manifest.totalDocuments;
     backupLog.completedAt = new Date();
-    backupLog.retentionExpiresAt = expiresAt;
+    backupLog.retentionExpiresAt = new Date(Date.now() + retentionDays * 86400000);
     await backupLog.save();
-
-    // 7. Apply retention policy asynchronously
-    applyRetentionPolicy().catch(err => {
-      console.error('[BackupService] Error applying retention cleanup:', err.message);
-    });
-
+    applyRetentionPolicy().catch(error => console.error('[BackupService] Retention cleanup failed:', error.message));
     return backupLog;
   } catch (error) {
+    await fs.promises.rm(temporaryPath, { force: true }).catch(() => {});
+    await fs.promises.rm(filePath, { force: true }).catch(() => {});
     backupLog.status = 'failed';
     backupLog.error = error.message;
-    await backupLog.save();
-    throw error;
+    await backupLog.save().catch(saveError => console.error('[BackupService] Could not store failed backup status:', saveError.message));
+    console.error('[BackupService] Backup failed:', error);
+    throw new Error('Backup creation failed. Check backend logs and backup storage availability.');
   }
 }
 
-/**
- * 2. Verify backup archive integrity
- * @param {string} backupId
- * @returns {Promise<Object>} Verification details
- */
 async function verifyBackup(backupId) {
-  const log = await BackupLog.findOne({ backupId });
-  if (!log) {
-    throw new Error(`Backup record not found: ${backupId}`);
-  }
-
-  if (!fs.existsSync(log.filePath)) {
-    throw new Error(`Backup archive file is missing from storage: ${log.filename}`);
-  }
-
-  const fileBuffer = fs.readFileSync(log.filePath);
-  const actualChecksum = computeChecksum(fileBuffer);
-
-  if (log.checksumSha256 && actualChecksum !== log.checksumSha256) {
-    return {
-      valid: false,
-      error: 'Integrity check failed: Checksum mismatch. The backup file may be corrupted or altered.',
-      expectedChecksum: log.checksumSha256,
-      actualChecksum
-    };
-  }
-
   try {
-    const decompressed = zlib.gunzipSync(fileBuffer);
-    const parsed = JSON.parse(decompressed.toString('utf-8'));
-
-    if (!parsed.manifest || !parsed.collections) {
-      return {
-        valid: false,
-        error: 'Invalid archive structure: Missing manifest or collections payload.'
-      };
-    }
-
+    const { log, archive, actualChecksum, buffer } = await getArchive(backupId);
     return {
       valid: true,
       backupId: log.backupId,
       filename: log.filename,
       databaseName: log.databaseName,
       checksumSha256: actualChecksum,
-      totalCollections: parsed.manifest.totalCollections,
-      totalDocuments: parsed.manifest.totalDocuments,
-      collections: parsed.manifest.collections,
-      fileSizeBytes: fileBuffer.length,
+      totalCollections: archive.manifest.totalCollections,
+      totalDocuments: archive.manifest.totalDocuments,
+      collections: archive.manifest.collections,
+      fileSizeBytes: buffer.length,
       createdAt: log.createdAt
     };
-  } catch (parseError) {
-    return {
-      valid: false,
-      error: `Decompression or parsing failed: ${parseError.message}`
-    };
+  } catch (error) {
+    return { valid: false, error: error.message };
   }
 }
 
-/**
- * 3. Restore backup into a separate database for verification
- * NEVER overwrites production database by default.
- * @param {Object} options
- * @param {string} options.backupId - The backup ID to restore
- * @param {string} [options.targetDbName] - The separate target database name (default: hostelpro_restore_test)
- * @param {boolean} [options.dropExisting=true] - Clean restore into target database
- * @returns {Promise<Object>} Restoration summary
- */
-async function restoreBackup(options = {}) {
-  const { backupId, dropExisting = true } = options;
-
-  const currentDbName = mongoose.connection.db ? mongoose.connection.db.databaseName : 'hostelpro';
-  const targetDbName = options.targetDbName || process.env.BACKUP_TARGET_VERIFY_DB || `${currentDbName}_restore_test`;
-
-  // SAFETY GUARD: Do not allow restoring into production DB without explicit safety overrides
-  if (targetDbName === currentDbName) {
-    throw new Error(`Safety violation: Refusing to restore over the active production database "${currentDbName}". Always restore to a separate test database.`);
-  }
-
-  const log = await BackupLog.findOne({ backupId });
-  if (!log) {
-    throw new Error(`Backup record not found: ${backupId}`);
-  }
-
-  if (!fs.existsSync(log.filePath)) {
-    throw new Error(`Backup file missing from storage: ${log.filename}`);
-  }
-
-  // Verify integrity before restoring
-  const verification = await verifyBackup(backupId);
-  if (!verification.valid) {
-    throw new Error(`Cannot restore corrupted backup: ${verification.error}`);
-  }
-
-  const fileBuffer = fs.readFileSync(log.filePath);
-  const decompressed = zlib.gunzipSync(fileBuffer);
-  const archiveData = JSON.parse(decompressed.toString('utf-8'));
-
-  // Use MongoDB driver to access the target test database
-  const client = mongoose.connection.getClient();
-  const targetDb = client.db(targetDbName);
-
-  const restoredStats = [];
+async function restoreArchiveIntoDatabase(targetDb, archive, { dropExisting = true } = {}) {
+  const expectedNames = new Set(archive.manifest.collections.map(entry => entry.name));
   let totalRestored = 0;
+  const restoredCollections = [];
+  const existing = await targetDb.listCollections({}, { nameOnly: true }).toArray();
 
-  for (const [colName, docsArray] of Object.entries(archiveData.collections)) {
-    const targetCol = targetDb.collection(colName);
-
-    if (dropExisting) {
-      try {
-        await targetCol.drop();
-      } catch (e) {
-        // Drop fails if collection does not exist yet; safe to ignore
+  if (dropExisting) {
+    for (const collection of existing) {
+      if (!collection.name.startsWith('system.') && collection.name !== BACKUP_LOG_COLLECTION && !expectedNames.has(collection.name)) {
+        await targetDb.collection(collection.name).drop();
       }
     }
-
-    if (Array.isArray(docsArray) && docsArray.length > 0) {
-      const deserializedDocs = docsArray.map(deserializeDocument);
-      await targetCol.insertMany(deserializedDocs);
-      restoredStats.push({ name: colName, restoredCount: deserializedDocs.length });
-      totalRestored += deserializedDocs.length;
-    } else {
-      restoredStats.push({ name: colName, restoredCount: 0 });
-    }
   }
 
+  for (const entry of archive.manifest.collections) {
+    const name = entry.name;
+    const collectionData = archive.collections[name];
+    if (dropExisting && existing.some(collection => collection.name === name)) {
+      await targetDb.collection(name).drop();
+    }
+    await targetDb.createCollection(name);
+    const indexes = collectionData.indexes.length
+      ? collectionData.indexes
+      : Object.values(mongoose.models)
+        .find(model => model.collection.collectionName === name)
+        ?.schema.indexes().map(([key, options]) => ({ key, ...options })) || [];
+    for (const index of indexes) await targetDb.collection(name).createIndex(index.key, index);
+    const docs = collectionData.documents.map(encoded => BSON.deserialize(Buffer.from(encoded, 'base64')));
+    if (docs.length) await targetDb.collection(name).insertMany(docs, { ordered: true });
+    restoredCollections.push({ name, restoredCount: docs.length });
+    totalRestored += docs.length;
+  }
+
+  return { totalRestored, collectionsRestored: restoredCollections };
+}
+
+async function restoreBackupToDatabase({ backupId, targetDbName }) {
+  const currentDbName = mongoose.connection.db?.databaseName;
+  if (typeof targetDbName !== 'string' || !DB_NAME_PATTERN.test(targetDbName) || !targetDbName.startsWith('hostelpro_verify_')) {
+    throw new Error('Verification restores must use a database name beginning with hostelpro_verify_.');
+  }
+  if (!currentDbName || targetDbName === currentDbName) throw new Error('Refusing to restore into the active database in verification mode.');
+  const { log, archive } = await getArchive(backupId);
+  const client = mongoose.connection.getClient();
+  const targetDb = client.db(targetDbName);
+  const restored = await restoreArchiveIntoDatabase(targetDb, archive, { dropExisting: true });
   return {
     success: true,
     backupId,
     sourceDatabase: log.databaseName,
     targetDatabase: targetDbName,
-    totalRestored,
-    collectionsRestored: restoredStats,
+    ...restored,
     restoredAt: new Date().toISOString()
   };
 }
 
-/**
- * 4. Apply retention policy
- * Safely removes expired backups while ALWAYS preserving the latest valid backup.
- * @returns {Promise<Object>} Cleaned up count
- */
-async function applyRetentionPolicy() {
-  const dir = ensureBackupDir();
-  const retentionDays = parseInt(process.env.BACKUP_RETENTION_DAYS, 10) || 7;
-  const cutoffDate = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
-
-  // Get all completed backups sorted by creation date descending (newest first)
-  const completedBackups = await BackupLog.find({ status: 'completed' }).sort({ createdAt: -1 });
-
-  // CRITICAL SAFETY RULE: Never delete if there's only 1 valid backup, and never delete the newest backup
-  if (completedBackups.length <= 1) {
-    return { cleanedCount: 0, message: 'Preserved latest valid backup. No backups deleted.' };
-  }
-
-  const latestBackupId = completedBackups[0].backupId;
-  let cleanedCount = 0;
-
-  for (let i = 1; i < completedBackups.length; i++) {
-    const b = completedBackups[i];
-
-    // Safety: Skip newest backup unconditionally
-    if (b.backupId === latestBackupId) continue;
-
-    const isExpired = b.createdAt < cutoffDate;
-    if (isExpired) {
-      // Remove file from disk
-      if (fs.existsSync(b.filePath)) {
-        try {
-          fs.unlinkSync(b.filePath);
-        } catch (unlinkErr) {
-          console.error(`[BackupService] Failed to unlink ${b.filePath}:`, unlinkErr.message);
-        }
-      }
-
-      // Remove log entry or mark deleted
-      await BackupLog.findByIdAndDelete(b._id);
-      cleanedCount++;
+async function restoreBackup({ backupId, confirmOverwrite } = {}) {
+  if (confirmOverwrite !== true) throw new Error('Confirmation is required because this operation replaces current database records.');
+  const currentDb = mongoose.connection.db;
+  if (!currentDb) throw new Error('Database is not connected.');
+  const { log, archive } = await getArchive(backupId);
+  const safetyBackup = await createBackup({ triggerType: 'pre_restore' });
+  try {
+    const restored = await restoreArchiveIntoDatabase(currentDb, archive, { dropExisting: true });
+    return {
+      success: true,
+      backupId,
+      sourceDatabase: log.databaseName,
+      targetDatabase: currentDb.databaseName,
+      safetyBackupId: safetyBackup.backupId,
+      ...restored,
+      restoredAt: new Date().toISOString()
+    };
+  } catch (restoreError) {
+    try {
+      const safetyArchive = await getArchive(safetyBackup.backupId);
+      await restoreArchiveIntoDatabase(currentDb, safetyArchive.archive, { dropExisting: true });
+      throw new Error(`Restore failed; the pre-restore safety backup ${safetyBackup.backupId} was restored. Original error: ${restoreError.message}`);
+    } catch (rollbackError) {
+      if (rollbackError.message.includes('safety backup') || rollbackError.message.includes('Original error:')) throw rollbackError;
+      throw new Error(`Restore failed and automatic rollback failed. Preserve safety backup ${safetyBackup.backupId} for recovery. ${rollbackError.message}`);
     }
   }
-
-  return { cleanedCount, cutoffDate: cutoffDate.toISOString() };
 }
 
-/**
- * 5. List all backups with safe metadata (no sensitive credentials/paths exposed)
- */
-async function listBackups() {
-  const logs = await BackupLog.find()
-    .populate('triggeredBy', 'name email role')
-    .sort({ createdAt: -1 });
+async function applyRetentionPolicy() {
+  ensureBackupDir();
+  const retentionDays = Math.max(1, parseInt(process.env.BACKUP_RETENTION_DAYS, 10) || 7);
+  const cutoff = new Date(Date.now() - retentionDays * 86400000);
+  const completed = await BackupLog.find({ status: 'completed' }).sort({ createdAt: -1 });
+  let cleanedCount = 0;
+  for (const log of completed.slice(1)) {
+    if (log.createdAt >= cutoff) continue;
+    await fs.promises.rm(getBackupPath(log), { force: true });
+    await BackupLog.findByIdAndDelete(log._id);
+    cleanedCount++;
+  }
+  return { cleanedCount, cutoffDate: cutoff.toISOString() };
+}
 
-  return logs.map(l => ({
-    id: l._id,
-    backupId: l.backupId,
-    filename: l.filename,
-    fileSizeBytes: l.fileSizeBytes,
-    fileSizeFormatted: l.fileSizeBytes ? `${(l.fileSizeBytes / 1024).toFixed(1)} KB` : '0 KB',
-    checksumSha256: l.checksumSha256,
-    databaseName: l.databaseName,
-    collections: l.collections,
-    totalDocuments: l.totalDocuments,
-    status: l.status,
-    error: l.error,
-    triggerType: l.triggerType,
-    triggeredBy: l.triggeredBy ? { name: l.triggeredBy.name, email: l.triggeredBy.email } : null,
-    createdAt: l.createdAt,
-    completedAt: l.completedAt,
-    retentionExpiresAt: l.retentionExpiresAt
+async function listBackups() {
+  const logs = await BackupLog.find().populate('triggeredBy', 'name email role').sort({ createdAt: -1 });
+  return logs.map(log => ({
+    id: log._id,
+    backupId: log.backupId,
+    filename: log.filename,
+    fileSizeBytes: log.fileSizeBytes,
+    fileSizeFormatted: log.fileSizeBytes ? `${(log.fileSizeBytes / 1024).toFixed(1)} KB` : '0 KB',
+    checksumSha256: log.checksumSha256,
+    databaseName: log.databaseName,
+    collections: log.collections,
+    totalDocuments: log.totalDocuments,
+    status: log.status,
+    error: log.status === 'failed' ? 'Backup operation failed. Check backend logs.' : null,
+    triggerType: log.triggerType,
+    triggeredBy: log.triggeredBy ? { name: log.triggeredBy.name, email: log.triggeredBy.email } : null,
+    createdAt: log.createdAt,
+    completedAt: log.completedAt,
+    retentionExpiresAt: log.retentionExpiresAt
   }));
 }
 
-/**
- * 6. Delete a specific backup
- */
 async function deleteBackup(backupId) {
+  validateBackupId(backupId);
   const log = await BackupLog.findOne({ backupId });
-  if (!log) {
-    throw new Error(`Backup not found: ${backupId}`);
-  }
-
-  // Safety: Prevent deleting the ONLY remaining completed backup
+  if (!log) throw new Error('Backup record not found.');
   const completedCount = await BackupLog.countDocuments({ status: 'completed' });
-  if (log.status === 'completed' && completedCount <= 1) {
-    throw new Error('Safety guard: Cannot delete the only remaining valid backup.');
-  }
-
-  if (fs.existsSync(log.filePath)) {
-    try {
-      fs.unlinkSync(log.filePath);
-    } catch (e) {
-      console.warn(`[BackupService] Could not unlink ${log.filePath}:`, e.message);
-    }
-  }
-
+  if (log.status === 'completed' && completedCount <= 1) throw new Error('Cannot delete the only remaining valid backup.');
+  await fs.promises.rm(getBackupPath(log), { force: true });
   await BackupLog.findByIdAndDelete(log._id);
   return { success: true, backupId };
 }
 
+async function getDownloadInfo(backupId) {
+  validateBackupId(backupId);
+  const log = await BackupLog.findOne({ backupId, status: 'completed' });
+  if (!log) return null;
+  const filePath = getBackupPath(log);
+  const stat = await fs.promises.stat(filePath).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
+  return stat?.isFile() ? { log, filePath } : null;
+}
+
 let scheduledBackupTimer = null;
-
-/**
- * 7. Start periodic scheduled backups when BACKUP_SCHEDULE_ENABLED=true
- * Runs once every 24 hours (or configurable interval via BACKUP_INTERVAL_HOURS)
- */
 function startScheduledBackups() {
-  if (process.env.BACKUP_SCHEDULE_ENABLED !== 'true') {
-    return null;
-  }
-  if (scheduledBackupTimer) {
-    return scheduledBackupTimer;
-  }
-
-  const intervalHours = Math.max(1, parseInt(process.env.BACKUP_INTERVAL_HOURS, 10) || 24);
-  const intervalMs = intervalHours * 60 * 60 * 1000;
-
-  scheduledBackupTimer = setInterval(async () => {
-    try {
-      await createBackup({ triggerType: 'scheduled' });
-    } catch (err) {
-      console.error('[BackupService] Scheduled backup failed:', err.message);
-    }
-  }, intervalMs);
-
-  if (scheduledBackupTimer.unref) {
-    scheduledBackupTimer.unref();
-  }
-  console.log(`[BackupService] Scheduled backups enabled (every ${intervalHours}h).`);
+  if (process.env.BACKUP_SCHEDULE_ENABLED !== 'true' || scheduledBackupTimer) return scheduledBackupTimer;
+  const hours = Math.max(1, parseInt(process.env.BACKUP_INTERVAL_HOURS, 10) || 24);
+  scheduledBackupTimer = setInterval(() => createBackup({ triggerType: 'scheduled' }).catch(error => console.error('[BackupService] Scheduled backup failed:', error.message)), hours * 3600000);
+  scheduledBackupTimer.unref?.();
+  console.log(`[BackupService] Scheduled backups enabled (every ${hours}h).`);
   return scheduledBackupTimer;
 }
 
@@ -470,11 +420,13 @@ module.exports = {
   createBackup,
   verifyBackup,
   restoreBackup,
+  restoreBackupToDatabase,
+  restoreArchiveIntoDatabase,
   applyRetentionPolicy,
   listBackups,
   deleteBackup,
+  getDownloadInfo,
   startScheduledBackups,
   getBackupDir: () => BACKUP_DIR,
   MANAGED_COLLECTIONS
 };
-

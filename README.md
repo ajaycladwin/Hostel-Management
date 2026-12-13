@@ -10,7 +10,7 @@
 [![Tests Passing](https://img.shields.io/badge/Tests-90%2F90%20Passed-brightgreen.svg)](https://github.com/ajaycladwin/Hostel-Management)
 [![License: ISC](https://img.shields.io/badge/License-ISC-yellow.svg)](https://opensource.org/licenses/ISC)
 
-**HostelPro** is an enterprise-grade, responsive full-stack hostel management platform engineered with **Node.js**, **Express 5**, **MongoDB (Mongoose 8)**, and **React 19 (Vite 8 + Tailwind CSS v4)**. Designed for hostel administrators, wardens, staff, and student residents, it streamlines room allocation, resident onboarding, room change history, maintenance tracking, billing, flexible installment payment plans, expense management, financial reporting, multi-channel notifications (In-App, Email, SMS), automated data backups, and cryptographic payment verification.
+**HostelPro** is an enterprise-grade, responsive full-stack hostel management platform engineered with **Node.js**, **Express 5**, **MongoDB (Mongoose 8)**, and **React 19 (Vite 8 + Tailwind CSS v4)**. Designed for hostel administrators, wardens, staff, and student residents, it streamlines room allocation, resident onboarding, room change history, maintenance tracking, billing, flexible installment payment plans, expense management, financial reporting, multi-channel notifications (In-App, Email, SMS), automated data backups, and an internal academic payment simulation.
 
 ---
 
@@ -53,15 +53,15 @@
 - **Room Association**: Direct linking between resident profiles and their allocated rooms with room occupancy counters.
 - **Status Lifecycle**: Track active vs. checked-out residents with automatic bed vacancy updates upon checkout.
 
-### 💳 Billing, Razorpay Payments & Installment Payment Plans
+### 💳 Billing, Internal Payment Simulation & Installment Plans
 - **Invoice Generation**: Create monthly rent, utility, and mess invoices for residents with due dates.
-- **Cryptographic Payment Verification**: Seamless Razorpay checkout with backend signature verification using HMAC SHA-256 (`crypto.createHmac('sha256')`). Mock or untrusted frontend confirmations are strictly rejected with HTTP 400.
+- **Internal Payment Simulation**: Residents can record partial or full bill payments; the backend validates ownership, balance, and unique request keys.
 - **Duplicate Payment Protection**: Prevents double-processing of payments for already settled invoices or installments.
 - **Flexible Installment Payment Plans**:
   - Connect payment plans to unpaid or partially paid bills.
   - Choose between 2 to 6 installments with monthly or bi-weekly due dates.
   - Automated equal distribution of installment amounts with cent/paisa rounding safety.
-  - Installment statuses (`pending`, `paid`, `overdue`) with online Razorpay payment support.
+  - Installment statuses (`pending`, `paid`, `overdue`) with academic payment simulation support.
   - Automatic bill completion once all installments are paid.
 
 ### 💸 Expense Management & Financial Reporting
@@ -79,25 +79,26 @@
 - **In-App Alerts**: Stored in MongoDB with unread counters, notification types, and read state toggles.
 - **Email Notifications**: Integrated with **Nodemailer** supporting standard SMTP servers (Gmail, SendGrid, Amazon SES, Brevo) with styled HTML templates and plain-text fallbacks.
 - **SMS Notifications**: Integrated with **Twilio** supporting E.164 phone number normalization and instant SMS dispatch.
+- **Notification history**: Admins can view channel delivery results from the Notifications page; residents can view only their own in-app notification feed. Recipient addresses are masked in administrator history.
+- **Due reminders**: A MongoDB-backed, idempotent reminder scan runs on startup and at a configurable interval. Persistent event IDs prevent duplicate reminders after restarts or across backend instances. SMS test mode never sends an SMS.
 - **Triggered Events**:
   - Room allocation and room transfers.
   - New invoice generation and due date reminders.
   - Payment confirmations and installment payment receipts.
   - Maintenance ticket status updates and resolutions.
 
-### 💾 Enterprise Data Backup & Recovery
-- **Dual Engine Architecture**: Supports both native `mongodump`/`mongorestore` tools and a high-performance streaming Node.js BSON/JSON driver engine with Gzip compression (`.json.gz`).
-- **Data Integrity**: Every backup archive generates a cryptographic SHA-256 checksum for corruption detection.
-- **Automated Scheduling**: Optional node-cron background task for automated daily backups with retention rotation.
-- **Isolated Verification**: Non-destructive test restore capability into isolated verification databases to confirm archive validity without risking production data.
-- **Audit Logging**: Full history of backups, sizes, record counts, execution times, checksums, and recovery logs stored in `BackupLog`.
-
+### Database Backup & Restore
+- **Complete MongoDB snapshot**: all non-system collections are discovered from the connected database; records and index definitions are stored as BSON inside a gzip archive.
+- **Integrity and access control**: archives have SHA-256 checksums and are available only through authenticated admin APIs.
+- **Restore protection**: validate archive structure and checksum, require explicit overwrite confirmation, and create a safety backup before replacing active database collections.
+- **Storage**: local archives are written to `BACKUP_DIR` (default `Backend/backups`). Container filesystems may be ephemeral; configure persistent storage or routinely download archives to durable off-host storage.
+- **Limitations**: backup/restore currently buffers the database archive in backend memory. Size backups to available memory and disk; external object storage and encryption at rest are not configured by this feature.
 ### 🛡️ Role-Based Access Control (RBAC) & Security Hardening
 - **Strict Registration Security**: Public registration is hard-restricted to the `resident` role. Attempts to register with `admin` or `staff` roles return HTTP 403.
 - **Privileged User Creation**: Only authenticated administrators can create `admin` or `staff` accounts via `/api/users`.
 - **Profile Integrity**: Role manipulation through profile update endpoints (`/api/auth/profile`) is blocked.
 - **Resident Billing Isolation**: Residents can only query their own bills and invoices. Residents are forbidden from creating, modifying, deleting, or manually marking bills as paid.
-- **Cryptographic Security**: Passwords hashed with `bcryptjs` (salt rounds: 10), stateless session management via `jsonwebtoken` (JWT), and HMAC SHA-256 signature verification for payments.
+- **Cryptographic Security**: Passwords hashed with `bcryptjs` (salt rounds: 10), stateless session management via `jsonwebtoken` (JWT), and backend validation and idempotent payment recording.
 - **Security-First Environment**: Sensitive database backups (`backups/`), credentials, and `.env` files are excluded from Git.
 
 ---
@@ -116,7 +117,7 @@
   • Analytics Dashboard & KPIs          • Assigned Room Information
   • Room Allocation & Room History      • Submit Maintenance Tickets
   • Resident Records Management         • View Invoices & Due Dates
-  • Maintenance Ticket Queue            • Pay Rent Online (Razorpay)
+  • Maintenance Ticket Queue            • Record Rent Payment
   • Invoicing & Payment Plans           • Pay Flexible Installment Plans
   • Expense Management & Reports        • View Room Change History
   • Database Backup & Restoration       • Multi-channel Notifications
@@ -139,10 +140,10 @@
 - **Framework**: Express.js 5
 - **Database & ODM**: MongoDB & Mongoose 8
 - **Authentication**: JSON Web Tokens (`jsonwebtoken`) & `bcryptjs`
-- **Payment Verification**: Razorpay Node SDK & Node `crypto` HMAC SHA-256
+- **Payments**: Internal academic simulation with UPI, Card, or Net Banking method labels; no banking credentials are collected
 - **Email Delivery**: Nodemailer (SMTP transport)
 - **SMS Delivery**: Twilio REST API
-- **Backup Engine**: Native `zlib` Gzip streaming + Node `crypto` SHA-256 + `node-cron`
+- **Backup Engine**: MongoDB BSON serialization, Gzip compression, SHA-256 integrity checks, and optional 24-hour in-process scheduling
 - **Cross-Origin Security**: CORS dynamic origin allowlisting
 
 ### DevOps & Containerization
@@ -161,7 +162,7 @@ Hostel-Management/
 │   ├── controllers/               # Business logic & route handlers
 │   │   ├── authController.js      # Auth & public registration security
 │   │   ├── backupController.js    # Backup & restoration management
-│   │   ├── billController.js      # Billing, invoices & Razorpay verification
+│   │   ├── billController.js      # Billing, invoices and authorized offline payment recording
 │   │   ├── expenseController.js   # Operational expense management
 │   │   ├── maintenanceController.js # Maintenance ticketing & notifications
 │   │   ├── notificationController.js# In-app notification retrieval
@@ -174,7 +175,7 @@ Hostel-Management/
 │   ├── models/                    # MongoDB schemas (User, Room, Bill, Expense, etc.)
 │   ├── routes/                    # Express route definitions
 │   ├── services/                  # Business & integration services
-│   │   ├── backupService.js       # Streaming Gzip BSON/JSON backup & restore engine
+│   │   ├── backupService.js       # BSON archive, validation, and database restore engine
 │   │   ├── emailService.js        # Nodemailer SMTP email dispatcher
 │   │   ├── notificationService.js # Multi-channel notification orchestrator
 │   │   └── smsService.js          # Twilio SMS delivery service
@@ -321,18 +322,18 @@ npm run test:all
 ### Test Suite Breakdown:
 1. **Phase 1 Security Remediation** (`node test_remediation.js`):
    - 29/29 tests passing.
-   - Public registration restriction, profile role protection, admin-only privileged account creation, cryptographic HMAC SHA-256 Razorpay signature verification, and resident billing access control.
+   - Public registration restriction, profile role protection, admin-only privileged account creation, resident billing access control, internal payment amount validation, idempotency, and ownership checks.
 2. **Phase 2 Payment Plans & Room History** (`node test_phase2.js`):
-   - 25/25 tests passing.
-   - Installment plan creation, equal amount distribution, installment payment verification, automated plan completion, and room change history logging.
+   - 24/24 tests passing.
+   - Installment plan creation, equal amount distribution, simulated installment recording, automated plan completion, and room change history logging.
 3. **Phase 3 Expenses & Financial Reporting** (`node test_phase3.js`):
    - 14/14 tests passing.
    - Expense CRUD across all 8 categories, date range and category filtering, revenue vs. expense aggregation, and net profit/loss calculation.
 4. **Phase 4 Multi-Channel Notifications** (`node test_phase4.js`):
-   - 14/14 tests passing.
-   - In-app notification creation and mark-as-read, Nodemailer SMTP configuration and template dispatch, Twilio SMS payload normalization and delivery logging.
+   - 19 automated tests covering provider mocks, delivery failures, registration and room/bill/payment/maintenance triggers, admin history access, resident isolation, reminder idempotency, and SMS non-delivering test mode.
+   - Provider delivery tests use mocked Nodemailer/Twilio transports; they do not verify real-world inbox or handset delivery.
 5. **Phase 5 Data Backup & Recovery** (`node test_phase5.js`):
-   - 8/8 tests passing.
+   - 14/14 tests passing.
    - Streaming BSON/JSON backup generation, Gzip compression, SHA-256 checksum verification, isolated database test restoration, and backup deletion.
 6. **Frontend Production Build**:
    - `npm --prefix Frontend run build` successfully compiles with 0 errors via Vite.
@@ -352,8 +353,6 @@ npm run test:all
 | `CLIENT_URL` | **Yes** | `http://localhost:5173` | Allowed frontend origin(s), comma-separated for multiple |
 | `ADMIN_EMAIL` | Optional | `admin@hostelpro.com` | Email for initial auto-seeded admin account |
 | `ADMIN_PASSWORD` | Optional | `123456` | Password for initial auto-seeded admin account |
-| `RAZORPAY_KEY_ID` | Optional | `rzp_test_xxxxxx` | Razorpay Key ID (required for online payments) |
-| `RAZORPAY_KEY_SECRET` | Optional | `your_razorpay_secret` | Razorpay Key Secret for cryptographic HMAC verification |
 | `SMTP_HOST` | Optional | `smtp.gmail.com` | SMTP host for email notifications |
 | `SMTP_PORT` | Optional | `587` | SMTP port (587 for TLS, 465 for SSL) |
 | `SMTP_SECURE` | Optional | `false` | Set to `true` for port 465 |
@@ -363,10 +362,13 @@ npm run test:all
 | `TWILIO_ACCOUNT_SID` | Optional | `ACxxxxxxxxxxxxxx` | Twilio Account SID for SMS dispatch |
 | `TWILIO_AUTH_TOKEN` | Optional | `your_auth_token` | Twilio Auth Token |
 | `TWILIO_PHONE_NUMBER`| Optional | `+1234567890` | Active Twilio phone number |
-| `DEFAULT_COUNTRY_CODE`| Optional| `+1` | Default country dial code for SMS normalization |
-| `BACKUP_DIR` | Optional | `./backups` | Directory for storing compressed backup archives |
+| `DEFAULT_COUNTRY_CODE` | Optional | `+91` | Country prefix for domestic 10-digit phone values |
+| `SMS_MODE` | Optional | `test` | Set to `test` to disable external SMS delivery; no success is reported |
+| `BILL_REMINDER_DAYS_BEFORE` | Optional | `3` | Upcoming due-date window for bill reminders |
+| `NOTIFICATION_REMINDER_INTERVAL_MINUTES` | Optional | `60` | How often the backend scans for reminder-eligible bills |
+| `BACKUP_DIR` | Optional | `Backend/backups` | Private backend directory for compressed backup archives; use the persistent disk mount path in hosted deployments |
 | `BACKUP_RETENTION_DAYS`| Optional| `7` | Retention window in days before purging old archives |
-| `BACKUP_SCHEDULE_ENABLED`| Optional| `false` | Enable automated daily cron backups (`0 2 * * *`) |
+| `BACKUP_SCHEDULE_ENABLED`| Optional| `false` | Enable automatic backups every 24 hours while the backend process is running |
 
 ### Frontend (`Frontend/.env`)
 
@@ -438,13 +440,13 @@ All endpoints except `/api/auth/register` and `/api/auth/login` require an `Auth
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
 | `GET` | `/api/bills` | Admin, Staff, Resident | List invoices (residents view only own bills) |
+| `GET` | `/api/bills/payments/history` | Admin, Staff, Resident | Read payment history (residents see only their own) |
 | `GET` | `/api/bills/:id` | Admin, Staff, Resident | Get invoice details |
 | `GET` | `/api/bills/resident/:residentId` | Admin, Staff, Resident | Get bills for specific resident |
 | `POST` | `/api/bills` | Admin, Staff | Create invoice (**Resident forbidden**) |
 | `PUT` | `/api/bills/:id` | Admin, Staff | Update invoice (**Resident forbidden**) |
-| `PATCH`| `/api/bills/:id/pay` | Admin, Staff | Mark bill as paid offline (**Resident forbidden**) |
-| `POST` | `/api/bills/:id/create-order` | Admin, Staff, Resident | Generate Razorpay payment order |
-| `POST` | `/api/bills/:id/verify-payment` | Admin, Staff, Resident | Verify HMAC SHA-256 signature & settle invoice |
+| `PATCH`| `/api/bills/:id/pay` | Admin, Staff | Record authorized administrative offline payment (**Resident forbidden**) |
+| `POST` | `/api/bills/:id/payments` | Resident (own bill) | Record an internal simulated partial or full payment |
 | `DELETE`| `/api/bills/:id` | Admin, Staff | Delete invoice (**Resident forbidden**) |
 
 ### Payment Plans (`/api/payment-plans`)
@@ -454,9 +456,8 @@ All endpoints except `/api/auth/register` and `/api/auth/login` require an `Auth
 | `GET` | `/api/payment-plans/:id` | Admin, Staff, Resident | Get payment plan details |
 | `GET` | `/api/payment-plans/bill/:billId` | Admin, Staff, Resident | Get payment plan for a specific bill |
 | `POST` | `/api/payment-plans` | Admin, Staff | Create installment plan for an unpaid bill |
-| `POST` | `/api/payment-plans/:id/installments/:installmentNumber/create-order` | Admin, Staff, Resident | Create Razorpay order for an installment |
-| `POST` | `/api/payment-plans/:id/installments/:installmentNumber/verify-payment` | Admin, Staff, Resident | Cryptographically verify installment payment |
-| `PATCH`| `/api/payment-plans/:id/installments/:installmentNumber/pay` | Admin, Staff | Mark installment as paid offline |
+| `POST` | `/api/payment-plans/:id/installments/:installmentNumber/pay` | Resident (own plan) | Record an eligible installment in the academic simulation |
+
 
 ### Expense Tracking (`/api/expenses`)
 | Method | Endpoint | Access | Description |
@@ -482,15 +483,20 @@ All endpoints except `/api/auth/register` and `/api/auth/login` require an `Auth
 | `GET` | `/api/notifications` | Authenticated | Get notifications for authenticated user |
 | `PATCH`| `/api/notifications/:id/read` | Authenticated | Mark a notification as read |
 | `PATCH`| `/api/notifications/read-all` | Authenticated | Mark all notifications as read |
+| `GET` | `/api/notifications/admin/history` | Admin | View paged email/SMS history with masked recipient details and delivery status |
+
+Notification triggers are attached to registration, room allocation, bill generation, payment recording, and maintenance status changes. Email uses SMTP settings in the backend environment. SMS uses Twilio only when valid credentials are configured and `SMS_MODE` is not `test`; otherwise configure `SMS_MODE=test` to explicitly disable sending. The due-reminder worker checks bills within `BILL_REMINDER_DAYS_BEFORE` and uses stable database event keys to avoid duplicate messages after restarts. Configure the same SMTP/Twilio and reminder variables in the deployed backend environment; credentials must never be added to frontend variables.
 
 ### Database Backup & Recovery (`/api/backups`)
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
 | `GET` | `/api/backups` | Admin | List all backup archives and execution logs |
 | `POST` | `/api/backups` | Admin | Trigger an immediate full database backup |
-| `POST` | `/api/backups/restore` | Admin | Trigger full restore from a backup archive |
-| `POST` | `/api/backups/restore-test`| Admin | Verify restore integrity into isolated test DB |
-| `DELETE`| `/api/backups/:filename` | Admin | Permanently delete a backup archive |
+| `POST` | `/api/backups/:backupId/restore` | Admin | Replace active database after `confirmOverwrite: true`; creates a safety backup first |
+| `POST` | `/api/backups/:backupId/restore-test` | Admin | Restore into an isolated `hostelpro_verify_` database |
+| `GET` | `/api/backups/:backupId/verify` | Admin | Validate checksum, manifest, BSON documents and indexes |
+| `GET` | `/api/backups/:backupId/download` | Admin | Download archive through authenticated API |
+| `DELETE`| `/api/backups/:backupId` | Admin | Permanently delete archive and metadata |
 
 ---
 
@@ -511,3 +517,7 @@ Comprehensive deployment guidelines for cloud platforms and containers are docum
 ## 📄 License
 
 This project is licensed under the [ISC License](./Backend/package.json). Feel free to use and customize for educational or organizational purposes.
+
+### Academic payment simulation
+
+Payments are internal academic records only; the application does not transfer real money or connect to a bank. UPI, Card, and Net Banking are method labels for simulation. The app never requests card numbers, CVVs, UPI PINs, bank account numbers, or banking passwords. Residents may pay up to the outstanding balance; each recorded payment has its own transaction reference and receipt.

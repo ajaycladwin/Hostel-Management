@@ -9,6 +9,19 @@ function isValidEmail(email) {
   return emailRegex.test(email.trim());
 }
 
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+}
+
+function safeProviderError(value, to) {
+  let message = String(value || 'SMTP delivery failed.');
+  for (const secret of [process.env.SMTP_PASS, process.env.SMTP_USER, to].filter(Boolean)) {
+    const escaped = String(secret).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    message = message.replace(new RegExp(escaped, 'gi'), '[redacted]');
+  }
+  return message.slice(0, 500);
+}
+
 /**
  * Build Nodemailer transporter based on environment configuration
  */
@@ -32,6 +45,9 @@ function getTransporter() {
       user,
       pass
     },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 20000,
     // Useful for testing or self-signed certs in test environments
     tls: {
       rejectUnauthorized: process.env.NODE_ENV === 'production'
@@ -71,7 +87,7 @@ function buildHtmlLayout(content, headerTitle = 'HostelPro Notification') {
   <div class="container">
     <div class="header">
       <h1>HostelPro</h1>
-      <p style="margin: 4px 0 0 0; opacity: 0.9; font-size: 14px;">${headerTitle}</p>
+      <p style="margin: 4px 0 0 0; opacity: 0.9; font-size: 14px;">${escapeHtml(headerTitle)}</p>
     </div>
     <div class="content">
       ${content}
@@ -94,73 +110,82 @@ const templates = {
   billCreated: (data) => {
     const { name, amount, dueDate, billId, roomFee, utilityFee, lateFee } = data;
     const dueFormatted = dueDate ? new Date(dueDate).toLocaleDateString() : 'N/A';
-    const text = `Hello ${name || 'Resident'},\n\nA new bill of $${amount} has been generated for your room. Due Date: ${dueFormatted}.\n\nPlease log in to your HostelPro portal to review details and complete payment.\n\nThank you,\nHostelPro Management`;
+    const text = `Hello ${name || 'Resident'},\n\nA new bill of INR ${amount} has been generated for your room. Due Date: ${dueFormatted}.\n\nPlease log in to your HostelPro portal to review details and complete payment.\n\nThank you,\nHostelPro Management`;
     const html = buildHtmlLayout(`
       <p>Hello <strong>${name || 'Resident'}</strong>,</p>
       <p>A new hostel bill has been generated and is now due for payment.</p>
       <div class="card">
         <div class="card-row"><span class="label">Bill ID:</span><span class="value">#${billId || 'N/A'}</span></div>
-        <div class="card-row"><span class="label">Total Amount Due:</span><span class="value" style="color: #4f46e5; font-size: 16px;">$${Number(amount).toFixed(2)}</span></div>
+        <div class="card-row"><span class="label">Total Amount Due:</span><span class="value" style="color: #4f46e5; font-size: 16px;">INR ${Number(amount).toFixed(2)}</span></div>
         <div class="card-row"><span class="label">Due Date:</span><span class="value">${dueFormatted}</span></div>
-        ${roomFee ? `<div class="card-row"><span class="label">Room Fee:</span><span class="value">$${Number(roomFee).toFixed(2)}</span></div>` : ''}
-        ${utilityFee ? `<div class="card-row"><span class="label">Utility Fee:</span><span class="value">$${Number(utilityFee).toFixed(2)}</span></div>` : ''}
-        ${lateFee ? `<div class="card-row"><span class="label">Late Fee:</span><span class="value">$${Number(lateFee).toFixed(2)}</span></div>` : ''}
+        ${roomFee ? `<div class="card-row"><span class="label">Room Fee:</span><span class="value">INR ${Number(roomFee).toFixed(2)}</span></div>` : ''}
+        ${utilityFee ? `<div class="card-row"><span class="label">Utility Fee:</span><span class="value">INR ${Number(utilityFee).toFixed(2)}</span></div>` : ''}
+        ${lateFee ? `<div class="card-row"><span class="label">Late Fee:</span><span class="value">INR ${Number(lateFee).toFixed(2)}</span></div>` : ''}
       </div>
       <p>Please log in to your resident portal to make your payment securely.</p>
     `, 'New Bill Notification');
-    return { subject: `HostelPro - New Bill Generated ($${Number(amount).toFixed(2)})`, text, html };
+    return { subject: `HostelPro - New Bill Generated (INR ${Number(amount).toFixed(2)})`, text, html };
   },
 
-  // 2. Payment Successfully Verified
-  paymentVerified: (data) => {
-    const { name, amount, billId, paymentId, gateway = 'Razorpay', paidAt = new Date() } = data;
+  billDueReminder: (data) => {
+    const { name, amount, dueDate, billId } = data;
+    const dueFormatted = dueDate ? new Date(dueDate).toLocaleDateString() : 'soon';
+    const safeName = name || 'Resident';
+    const text = `Hello ${name || 'Resident'},\\n\\nBill #${billId || 'N/A'} has an outstanding balance of ₹${Number(amount || 0).toFixed(2)} due on ${dueFormatted}.\\nPlease log in to your HostelPro portal to review your bill.`;
+    const html = buildHtmlLayout(`<p>Hello <strong>${safeName}</strong>,</p><p>This is a reminder that a bill balance is due soon.</p><div class="card"><div class="card-row"><span class="label">Bill:</span><span class="value">#${billId || 'N/A'}</span></div><div class="card-row"><span class="label">Outstanding amount:</span><span class="value">₹${Number(amount || 0).toFixed(2)}</span></div><div class="card-row"><span class="label">Due date:</span><span class="value">${dueFormatted}</span></div></div><p>Please review the bill in your resident portal.</p>`, 'Upcoming Bill Due Reminder');
+    return { subject: `HostelPro Reminder: Bill #${billId || ''} due ${dueFormatted}`, text, html };
+  },
+
+  // 2. Academic Payment Record Created
+  paymentRecorded: (data) => {
+    const { name, amount, billId, paymentId, paymentMethod = 'Academic simulation', paidAt = new Date() } = data;
     const dateFormatted = new Date(paidAt).toLocaleString();
-    const text = `Hello ${name || 'Resident'},\n\nYour payment of $${amount} for Bill #${billId} has been successfully verified and recorded.\nTransaction ID: ${paymentId}\nGateway: ${gateway}\nDate: ${dateFormatted}\n\nThank you,\nHostelPro Management`;
+    const text = `Hello ${name || 'Resident'},\n\nA payment record of INR ${amount} was created for Bill #${billId} in the academic payment simulation.\nTransaction reference: ${paymentId}\nMethod: ${paymentMethod}\nDate: ${dateFormatted}\n\nHostelPro Management`;
     const html = buildHtmlLayout(`
       <p>Hello <strong>${name || 'Resident'}</strong>,</p>
-      <p style="color: #15803d; font-weight: 600;">✓ Your payment has been successfully verified.</p>
+      <p style="color: #15803d; font-weight: 600;">Your payment record was created in the academic simulation.</p>
       <div class="card">
-        <div class="card-row"><span class="label">Amount Paid:</span><span class="value" style="color: #15803d; font-size: 16px;">$${Number(amount).toFixed(2)}</span></div>
-        <div class="card-row"><span class="label">Transaction Reference:</span><span class="value">${paymentId || 'Verified'}</span></div>
-        <div class="card-row"><span class="label">Payment Gateway:</span><span class="value">${gateway}</span></div>
-        <div class="card-row"><span class="label">Verified At:</span><span class="value">${dateFormatted}</span></div>
+        <div class="card-row"><span class="label">Amount Paid:</span><span class="value" style="color: #15803d; font-size: 16px;">INR ${Number(amount).toFixed(2)}</span></div>
+        <div class="card-row"><span class="label">Transaction Reference:</span><span class="value">${paymentId || 'Recorded'}</span></div>
+        <div class="card-row"><span class="label">Payment Method:</span><span class="value">${paymentMethod}</span></div>
+        <div class="card-row"><span class="label">Recorded At:</span><span class="value">${dateFormatted}</span></div>
         ${billId ? `<div class="card-row"><span class="label">Associated Bill:</span><span class="value">#${billId}</span></div>` : ''}
       </div>
       <p>Your payment record and receipt are now available in your portal.</p>
     `, 'Payment Receipt & Confirmation');
-    return { subject: `HostelPro - Payment Confirmation ($${Number(amount).toFixed(2)})`, text, html };
+    return { subject: `HostelPro - Payment Confirmation (INR ${Number(amount).toFixed(2)})`, text, html };
   },
 
   // 3. Payment Plan Created
   paymentPlanCreated: (data) => {
     const { name, totalAmount, installmentsCount, installmentAmount, firstDueDate } = data;
     const dueFormatted = firstDueDate ? new Date(firstDueDate).toLocaleDateString() : 'N/A';
-    const text = `Hello ${name || 'Resident'},\n\nA flexible payment plan has been configured for your outstanding bill.\nTotal Covered: $${totalAmount}\nInstallments: ${installmentsCount} x $${installmentAmount}\nFirst Due Date: ${dueFormatted}\n\nPlease check your portal to view the full installment schedule.\n\nThank you,\nHostelPro Management`;
+    const text = `Hello ${name || 'Resident'},\n\nA flexible payment plan has been configured for your outstanding bill.\nTotal Covered: INR ${totalAmount}\nInstallments: ${installmentsCount} x INR ${installmentAmount}\nFirst Due Date: ${dueFormatted}\n\nPlease check your portal to view the full installment schedule.\n\nThank you,\nHostelPro Management`;
     const html = buildHtmlLayout(`
       <p>Hello <strong>${name || 'Resident'}</strong>,</p>
       <p>An installment payment plan has been set up for your hostel bill.</p>
       <div class="card">
-        <div class="card-row"><span class="label">Total Plan Amount:</span><span class="value">$${Number(totalAmount).toFixed(2)}</span></div>
+        <div class="card-row"><span class="label">Total Plan Amount:</span><span class="value">INR ${Number(totalAmount).toFixed(2)}</span></div>
         <div class="card-row"><span class="label">Number of Installments:</span><span class="value">${installmentsCount}</span></div>
-        <div class="card-row"><span class="label">Amount Per Installment:</span><span class="value" style="color: #4f46e5;">$${Number(installmentAmount).toFixed(2)}</span></div>
+        <div class="card-row"><span class="label">Amount Per Installment:</span><span class="value" style="color: #4f46e5;">INR ${Number(installmentAmount).toFixed(2)}</span></div>
         <div class="card-row"><span class="label">First Due Date:</span><span class="value">${dueFormatted}</span></div>
       </div>
       <p>You can pay individual installments directly through your portal.</p>
     `, 'Payment Plan Setup');
-    return { subject: `HostelPro - Payment Plan Created ($${Number(totalAmount).toFixed(2)})`, text, html };
+    return { subject: `HostelPro - Payment Plan Created (INR ${Number(totalAmount).toFixed(2)})`, text, html };
   },
 
   // 4. Installment Due Reminder
   installmentReminder: (data) => {
     const { name, installmentNumber, amount, dueDate, planId } = data;
     const dueFormatted = dueDate ? new Date(dueDate).toLocaleDateString() : 'N/A';
-    const text = `Hello ${name || 'Resident'},\n\nThis is a friendly reminder that Installment #${installmentNumber} of $${amount} is due on ${dueFormatted}.\n\nPlease pay on time to keep your account current.\n\nHostelPro Management`;
+    const text = `Hello ${name || 'Resident'},\n\nThis is a friendly reminder that Installment #${installmentNumber} of INR ${amount} is due on ${dueFormatted}.\n\nPlease pay on time to keep your account current.\n\nHostelPro Management`;
     const html = buildHtmlLayout(`
       <p>Hello <strong>${name || 'Resident'}</strong>,</p>
       <p>This is a reminder that an upcoming installment is due soon.</p>
       <div class="card">
         <div class="card-row"><span class="label">Installment:</span><span class="value">#${installmentNumber}</span></div>
-        <div class="card-row"><span class="label">Amount Due:</span><span class="value" style="color: #4f46e5; font-size: 16px;">$${Number(amount).toFixed(2)}</span></div>
+        <div class="card-row"><span class="label">Amount Due:</span><span class="value" style="color: #4f46e5; font-size: 16px;">INR ${Number(amount).toFixed(2)}</span></div>
         <div class="card-row"><span class="label">Due Date:</span><span class="value">${dueFormatted}</span></div>
       </div>
       <p>Log in to your portal to pay this installment.</p>
@@ -264,7 +289,11 @@ async function sendEmail(options = {}) {
   let html = options.html;
 
   if (template && templates[template]) {
-    const rendered = templates[template](templateData);
+    const safeTemplateData = Object.fromEntries(Object.entries(templateData).map(([key, value]) => [
+      key,
+      typeof value === 'string' ? escapeHtml(value) : value
+    ]));
+    const rendered = templates[template](safeTemplateData);
     subject = subject || rendered.subject;
     text = text || rendered.text;
     html = html || rendered.html;
@@ -301,11 +330,11 @@ async function sendEmail(options = {}) {
       messageId: info.messageId || `msg_${Date.now()}`
     };
   } catch (error) {
-    console.error(`[EmailService] Failed to send email to ${to}:`, error.message);
+    console.error('[EmailService] SMTP provider rejected or failed the request.');
     return {
       success: false,
       status: 'failed',
-      error: error.message
+      error: safeProviderError(error.message, to)
     };
   }
 }

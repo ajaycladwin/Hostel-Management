@@ -6,13 +6,13 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const zlib = require('zlib');
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 
 // Configure test environment variables
 process.env.PORT = '5095';
 process.env.JWT_SECRET = 'testjwtsecret12345678901234567890!';
-process.env.RAZORPAY_KEY_ID = 'rzp_test_mockKeyId98765';
-process.env.RAZORPAY_KEY_SECRET = 'secretTestKeyForHmacSha256Verification987!';
 process.env.ADMIN_EMAIL = 'admin_phase5@test.com';
 process.env.ADMIN_PASSWORD = 'password123';
 process.env.CLIENT_URL = 'http://localhost:5173';
@@ -28,6 +28,8 @@ const BASE_URL = `http://127.0.0.1:${TEST_PORT}/api`;
 let mongodProc = null;
 let serverInstance = null;
 const tempDbDir = path.join(os.tmpdir(), `hostel_p5_mongo_${Date.now()}`);
+const backupTestDir = path.join(os.tmpdir(), `hostel_p5_backups_${Date.now()}`);
+process.env.BACKUP_DIR = backupTestDir;
 
 const results = [];
 
@@ -51,7 +53,9 @@ async function request(endpoint, options = {}) {
   const res = await fetch(url, fetchOptions);
   let data;
   const contentType = res.headers.get('content-type') || '';
-  if (contentType.includes('application/json')) {
+  if (contentType.includes('application/gzip')) {
+    data = Buffer.from(await res.arrayBuffer());
+  } else if (contentType.includes('application/json')) {
     try {
       data = await res.json();
     } catch (e) {
@@ -187,8 +191,8 @@ async function runAllPhase5Tests() {
       bill: bill._id,
       resident: resident._id,
       amount: 550,
-      gateway: 'Razorpay',
-      gatewayPaymentId: 'pay_p5_test_999',
+      paymentMethod: 'UPI',
+      transactionReference: 'pay_p5_test_999',
       status: 'Success',
       paidAt: new Date()
     });
@@ -340,6 +344,8 @@ async function runAllPhase5Tests() {
     });
 
     const verification = verifyRes.data?.verification;
+    const listRes = await request('/backups', { headers: adminHeaders });
+    const listedBackup = (listRes.data || []).find(item => item.backupId === createdBackupId);
     const collectionsInBackup = (verification?.collections || []).map(c => c.name);
 
     const requiredCollections = [
@@ -348,7 +354,7 @@ async function runAllPhase5Tests() {
     ];
     const hasAllCollections = requiredCollections.every(c => collectionsInBackup.includes(c));
 
-    const t2Passed = verifyRes.status === 200 && 
+    const t2Passed = verifyRes.status === 200 && listRes.status === 200 && listedBackup && !Object.prototype.hasOwnProperty.call(listedBackup, 'filePath') &&
       verification?.valid === true && 
       hasAllCollections &&
       verification?.totalDocuments >= 10;
@@ -357,8 +363,8 @@ async function runAllPhase5Tests() {
     // -------------------------------------------------------------------------
     // TEST 3: The backup can be restored into a separate test database
     // -------------------------------------------------------------------------
-    const targetTestDb = `hostel_phase5_restore_verify_${Date.now()}`;
-    const restoreRes = await request(`/backups/${createdBackupId}/restore`, {
+    const targetTestDb = `hostelpro_verify_phase5_${Date.now()}`;
+    const restoreRes = await request(`/backups/${createdBackupId}/restore-test`, {
       method: 'POST',
       headers: adminHeaders,
       body: { targetDbName: targetTestDb }
@@ -386,53 +392,104 @@ async function runAllPhase5Tests() {
     const restoredAdmin = restoredUsers.find(u => u.email === process.env.ADMIN_EMAIL);
     const restoredBill = restoredBills.find(b => b.totalAmount === 550);
     const restoredExpense = restoredExpenses.find(e => e.title === 'Emergency Generator Diesel');
-    const restoredPayment = restoredPayments.find(p => p.gatewayPaymentId === 'pay_p5_test_999');
+    const restoredPayment = restoredPayments.find(p => p.transactionReference === 'pay_p5_test_999');
 
-    const t4Passed = Boolean(restoredAdmin) && 
-      Boolean(restoredBill) && 
-      Boolean(restoredExpense) && 
-      Boolean(restoredPayment) &&
-      restoredBill.paymentStatus === 'Paid';
-    recordTest('4. Important records are present and accurate after restoration', t4Passed, `Admin User: ${restoredAdmin?.email}, Bill Total: $${restoredBill?.totalAmount}, Expense: "${restoredExpense?.title}", Payment: "${restoredPayment?.gatewayPaymentId}"`);
+    const t4Passed = Boolean(restoredAdmin) && Boolean(restoredBill) && Boolean(restoredExpense) && Boolean(restoredPayment) && restoredBill.paymentStatus === 'Paid' && restoredBill._id.toString() === bill._id.toString() && restoredBill.resident?._bsontype === 'ObjectId' && restoredBill.dueDate instanceof Date;
+    const restoredUserIndexes = await restoredDb.collection('users').indexes();
+    const emailUniqueIndex = restoredUserIndexes.some(index => index.name === 'email_1' && index.unique);
+    recordTest('4. Restored records retain BSON IDs, dates, relationships, and indexes', t4Passed && emailUniqueIndex, `Admin: ${restoredAdmin?.email}, Bill: ${restoredBill?._id}, Date: ${restoredBill?.dueDate instanceof Date}, Email index: ${emailUniqueIndex}`);
 
     // Clean up temporary restored test database
     try { await restoredDb.dropDatabase(); } catch(e){}
 
     // -------------------------------------------------------------------------
-    // TEST 5: Unauthorized users cannot trigger or access backups
-    // -------------------------------------------------------------------------
+    // TEST 5: Only authenticated administrators may use backup endpoints.
     const staffCreate = await request('/backups', { method: 'POST', headers: staffHeaders });
     const staffList = await request('/backups', { method: 'GET', headers: staffHeaders });
     const resCreate = await request('/backups', { method: 'POST', headers: resHeaders });
     const resList = await request('/backups', { method: 'GET', headers: resHeaders });
     const resDownload = await request(`/backups/${createdBackupId}/download`, { method: 'GET', headers: resHeaders });
+    const staffRestore = await request(`/backups/${createdBackupId}/restore`, { method: 'POST', headers: staffHeaders, body: { confirmOverwrite: true } });
+    const resRestore = await request(`/backups/${createdBackupId}/restore`, { method: 'POST', headers: resHeaders, body: { confirmOverwrite: true } });
+    const staffDelete = await request(`/backups/${createdBackupId}`, { method: 'DELETE', headers: staffHeaders });
+    const resDelete = await request(`/backups/${createdBackupId}`, { method: 'DELETE', headers: resHeaders });
+    const staffVerify = await request(`/backups/${createdBackupId}/verify`, { headers: staffHeaders });
+    const resVerify = await request(`/backups/${createdBackupId}/verify`, { headers: resHeaders });
+    const t5Passed = [staffCreate, staffList, resCreate, resList, resDownload, staffRestore, resRestore, staffDelete, resDelete, staffVerify, resVerify].every(result => result.status === 403);
+    recordTest('5. Staff and residents cannot access, verify, restore, or delete backups', t5Passed, `Denied responses: ${[staffCreate, staffList, resCreate, resList, resDownload, staffRestore, resRestore, staffDelete, resDelete, staffVerify, resVerify].map(result => result.status).join('/')}`);
 
-    const t5Passed = staffCreate.status === 403 && 
-      staffList.status === 403 && 
-      resCreate.status === 403 && 
-      resList.status === 403 && 
-      resDownload.status === 403;
-    recordTest('5. Unauthorized users cannot trigger or access backups (403 Forbidden)', t5Passed, `Staff POST: ${staffCreate.status}, Staff GET: ${staffList.status}, Resident POST: ${resCreate.status}, Resident GET: ${resList.status}, Download: ${resDownload.status}`);
-
-    // -------------------------------------------------------------------------
-    // TEST 6: Failed backups and safety guards are handled properly
-    // -------------------------------------------------------------------------
-    // Safety guard 1: Reject restoring onto the active production database
-    let prodOverwriteBlocked = false;
-    try {
-      await backupService.restoreBackup({ backupId: createdBackupId, targetDbName: SOURCE_DB_NAME });
-    } catch (err) {
-      prodOverwriteBlocked = err.message.includes('Refusing to restore over the active production database');
-    }
-
-    // Safety guard 2: Request non-existent backup ID
-    const nonExistentRes = await request('/backups/non_existent_backup_999/verify', {
-      method: 'GET',
-      headers: adminHeaders
+    // TEST 6: Actual restore replaces active test-database contents after making a safety backup.
+    const originalAdmin = await User.findById(adminUser._id).lean();
+    await User.updateOne({ _id: adminUser._id }, { $set: { name: 'Changed before restore' } });
+    const currentRestoreRes = await request(`/backups/${createdBackupId}/restore`, {
+      method: 'POST', headers: adminHeaders, body: { confirmOverwrite: true }
     });
+    const currentRestore = currentRestoreRes.data?.result;
+    const restoredAdminLive = await User.findById(adminUser._id).lean();
+    const safetyLog = currentRestore?.safetyBackupId && await BackupLog.findOne({ backupId: currentRestore.safetyBackupId });
+    const safetyFileExists = safetyLog ? fs.existsSync(safetyLog.filePath) : false;
+    const t6Passed = currentRestoreRes.status === 200 && currentRestore?.success === true && restoredAdminLive?.name === originalAdmin?.name && safetyLog?.status === 'completed' && safetyLog?.triggerType === 'pre_restore' && safetyFileExists;
+    recordTest('6. Active restore overwrites records only after creating a valid safety backup', t6Passed, `Restore status: ${currentRestoreRes.status}; restored name: ${restoredAdminLive?.name}; safety archive: ${safetyFileExists}`);
 
-    const t6Passed = prodOverwriteBlocked && nonExistentRes.status === 500;
-    recordTest('6. Failed backups and safety guards are handled properly', t6Passed, `Active DB Overwrite Blocked: ${prodOverwriteBlocked}, Non-existent ID: ${nonExistentRes.status}`);
+    const missingConfirmation = await request(`/backups/${createdBackupId}/restore`, { method: 'POST', headers: adminHeaders, body: {} });
+    recordTest('7. Restore without explicit overwrite confirmation is rejected', missingConfirmation.status === 400, `Status: ${missingConfirmation.status}`);
+
+    const corruptLog = await backupService.createBackup({ triggerType: 'manual' });
+    const corruptPath = corruptLog.filePath;
+    const corruptBytes = fs.readFileSync(corruptPath);
+    corruptBytes[corruptBytes.length - 1] ^= 0xff;
+    fs.writeFileSync(corruptPath, corruptBytes);
+    const corruptVerify = await request(`/backups/${corruptLog.backupId}/verify`, { headers: adminHeaders });
+    const corruptRestore = await request(`/backups/${corruptLog.backupId}/restore`, { method: 'POST', headers: adminHeaders, body: { confirmOverwrite: true } });
+    recordTest('8. Corrupted archive is rejected for verification and restore', corruptVerify.status === 400 && corruptRestore.status === 400, `Verify: ${corruptVerify.status}, Restore: ${corruptRestore.status}`);
+
+    const downloadRes = await request(`/backups/${createdBackupId}/download`, { headers: adminHeaders });
+    const downloadMatches = downloadRes.status === 200 && Buffer.isBuffer(downloadRes.data) && downloadRes.data.length === backupData.fileSizeBytes && downloadRes.headers.get('content-disposition')?.includes(backupData.filename);
+    recordTest('9. Administrator can download the original compressed archive', downloadMatches, `Status: ${downloadRes.status}; bytes: ${downloadRes.data?.length}`);
+
+    const deleteCandidate = await backupService.createBackup({ triggerType: 'manual' });
+    const deleteCandidatePath = deleteCandidate.filePath;
+    const deleteRes = await request(`/backups/${deleteCandidate.backupId}`, { method: 'DELETE', headers: adminHeaders });
+    const deletedLog = await BackupLog.findOne({ backupId: deleteCandidate.backupId });
+    recordTest('10. Deleting a backup removes its file and history entry', deleteRes.status === 200 && !fs.existsSync(deleteCandidatePath) && !deletedLog, `Status: ${deleteRes.status}; file remains: ${fs.existsSync(deleteCandidatePath)}`);
+
+    const nonExistentRes = await request('/backups/non_existent_backup_999/verify', { headers: adminHeaders });
+    recordTest('11. Invalid backup IDs are rejected', nonExistentRes.status === 400, `Status: ${nonExistentRes.status}`);
+
+    const legacyBackupId = `backup_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const legacyUserId = new mongoose.Types.ObjectId();
+    const legacyResidentId = new mongoose.Types.ObjectId();
+    const legacyBillId = new mongoose.Types.ObjectId();
+    const legacyCreatedAt = new Date('2026-01-02T03:04:05.000Z');
+    const legacyArchive = {
+      manifest: {
+        version: '1.0.0', backupId: legacyBackupId, createdAt: legacyCreatedAt.toISOString(), database: SOURCE_DB_NAME,
+        totalCollections: 3, totalDocuments: 3,
+        collections: [{ name: 'users', count: 1 }, { name: 'residents', count: 1 }, { name: 'bills', count: 1 }]
+      },
+      collections: {
+        users: [{ _id: legacyUserId.toString(), name: 'Legacy Admin', createdAt: legacyCreatedAt.toISOString() }],
+        residents: [{ _id: legacyResidentId.toString(), userId: legacyUserId.toString() }],
+        bills: [{ _id: legacyBillId.toString(), resident: legacyResidentId.toString(), room: new mongoose.Types.ObjectId().toString(), totalAmount: 42, dueDate: legacyCreatedAt.toISOString() }]
+      }
+    };
+    const legacyFilename = `${legacyBackupId}.json.gz`;
+    const legacyPath = path.join(backupTestDir, legacyFilename);
+    const legacyCompressed = zlib.gzipSync(Buffer.from(JSON.stringify(legacyArchive)));
+    fs.writeFileSync(legacyPath, legacyCompressed);
+    await BackupLog.create({
+      backupId: legacyBackupId, filename: legacyFilename, filePath: legacyPath, fileSizeBytes: legacyCompressed.length,
+      checksumSha256: crypto.createHash('sha256').update(legacyCompressed).digest('hex'), databaseName: SOURCE_DB_NAME,
+      totalDocuments: 3, status: 'completed', collections: [{ name: 'users', documentCount: 1 }, { name: 'residents', documentCount: 1 }, { name: 'bills', documentCount: 1 }]
+    });
+    const legacyVerification = await backupService.verifyBackup(legacyBackupId);
+    const legacyTarget = `hostelpro_verify_legacy_${Date.now()}`;
+    const legacyRestore = await backupService.restoreBackupToDatabase({ backupId: legacyBackupId, targetDbName: legacyTarget });
+    const legacyDb = mongoose.connection.getClient().db(legacyTarget);
+    const restoredLegacyBill = await legacyDb.collection('bills').findOne({ _id: legacyBillId });
+    const legacyPassed = legacyVerification.valid && legacyRestore.success && restoredLegacyBill?.resident?._bsontype === 'ObjectId' && restoredLegacyBill.dueDate instanceof Date;
+    recordTest('12. Previous JSON archives remain verifiable and restore common ObjectId/date fields', legacyPassed, `Valid: ${legacyVerification.valid}; restored BSON references/date: ${Boolean(restoredLegacyBill?.resident?._bsontype === 'ObjectId' && restoredLegacyBill?.dueDate instanceof Date)}`);
+    await legacyDb.dropDatabase();
 
     // -------------------------------------------------------------------------
     // TEST 7: Retention cleanup does not delete valid recent backups
@@ -478,7 +535,7 @@ async function runAllPhase5Tests() {
     const t7Passed = !oldFileStillExists && 
       Boolean(newestStillExists) && 
       lastBackupDeletionBlocked;
-    recordTest('7. Retention cleanup does not delete valid recent backups', t7Passed, `Expired File Removed: ${!oldFileStillExists}, Newest Backup Kept: ${Boolean(newestStillExists)}, Sole Backup Deletion Blocked: ${lastBackupDeletionBlocked}`);
+    recordTest('13. Retention cleanup does not delete valid recent backups', t7Passed, `Expired File Removed: ${!oldFileStillExists}, Newest Backup Kept: ${Boolean(newestStillExists)}, Sole Backup Deletion Blocked: ${lastBackupDeletionBlocked}`);
 
     // -------------------------------------------------------------------------
     // TEST 8: Existing hostel management features continue working
@@ -492,7 +549,7 @@ async function runAllPhase5Tests() {
       roomsRes.status === 200 && 
       expensesRes.status === 200 && 
       notifsRes.status === 200;
-    recordTest('8. Existing hostel management features continue working normally', t8Passed, `Bills: ${billsRes.status}, Rooms: ${roomsRes.status}, Expenses: ${expensesRes.status}, Notifications: ${notifsRes.status}`);
+    recordTest('14. Existing hostel management features continue working normally', t8Passed, `Bills: ${billsRes.status}, Rooms: ${roomsRes.status}, Expenses: ${expensesRes.status}, Notifications: ${notifsRes.status}`);
 
     console.log('\n====================================================');
     const passedCount = results.filter(r => r.passed).length;
@@ -522,6 +579,7 @@ async function runAllPhase5Tests() {
     }
     try {
       fs.rmSync(tempDbDir, { recursive: true, force: true });
+      fs.rmSync(backupTestDir, { recursive: true, force: true });
     } catch(e){}
   }
 }

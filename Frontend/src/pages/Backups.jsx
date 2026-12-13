@@ -10,7 +10,9 @@ import {
   Loader2,
   Clock,
   FileArchive,
-  RefreshCw
+  RefreshCw,
+  Download,
+  X
 } from 'lucide-react';
 import { backupService, handleApiError } from '../services/api';
 
@@ -21,6 +23,7 @@ const Backups = () => {
   const [busyId, setBusyId] = useState(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [restoreTarget, setRestoreTarget] = useState(null);
 
   const fetchBackups = async () => {
     try {
@@ -50,7 +53,7 @@ const Backups = () => {
       setError('');
       const res = await backupService.createBackup();
       showToast(`Backup ${res.data?.backup?.backupId || ''} created successfully.`);
-      fetchBackups();
+      await fetchBackups();
     } catch (err) {
       setError(handleApiError(err, 'Failed to create database backup.'));
     } finally {
@@ -86,13 +89,51 @@ const Backups = () => {
       setBusyId(backupId);
       setError('');
       const targetDbName = `hostelpro_verify_${Date.now()}`;
-      const res = await backupService.restoreBackup(backupId, { targetDbName, dropExisting: true });
+      const res = await backupService.restoreTestBackup(backupId, { targetDbName });
       const result = res.data?.result;
       showToast(
         `Verified restore into isolated DB "${result?.targetDatabase}" (${result?.totalRestored || 0} documents restored).`
       );
     } catch (err) {
       setError(handleApiError(err, 'Database verification restore failed.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDownload = async (backup) => {
+    try {
+      setBusyId(backup.backupId);
+      setError('');
+      const response = await backupService.downloadBackup(backup.backupId);
+      const url = window.URL.createObjectURL(response.data);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = backup.filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+      showToast(`Downloaded ${backup.filename}.`);
+    } catch (err) {
+      setError(handleApiError(err, 'Failed to download backup.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRestore = async () => {
+    if (!restoreTarget) return;
+    try {
+      setBusyId(restoreTarget.backupId);
+      setError('');
+      const res = await backupService.restoreBackup(restoreTarget.backupId, { confirmOverwrite: true });
+      const result = res.data?.result;
+      setRestoreTarget(null);
+      showToast(`Database restored. Safety backup: ${result?.safetyBackupId || 'created'}.`);
+      await fetchBackups();
+    } catch (err) {
+      setError(handleApiError(err, 'Database restore failed.'));
     } finally {
       setBusyId(null);
     }
@@ -107,7 +148,7 @@ const Backups = () => {
       setError('');
       await backupService.deleteBackup(backupId);
       showToast(`Backup ${backupId} deleted.`);
-      fetchBackups();
+      await fetchBackups();
     } catch (err) {
       setError(handleApiError(err, 'Failed to delete backup.'));
     } finally {
@@ -121,7 +162,7 @@ const Backups = () => {
         <div>
           <h1 className="text-2xl font-bold text-gray-900 tracking-tight">Data Backup & Recovery</h1>
           <p className="text-sm text-gray-500 mt-1">
-            Create compressed backups with SHA-256 checksums, verify integrity, and test restoration in isolated databases
+            Create and verify full database backups. Restoring replaces current database records after an automatic safety backup.
           </p>
         </div>
 
@@ -157,6 +198,10 @@ const Backups = () => {
           <p className="text-sm text-red-700 font-medium">{error}</p>
         </div>
       )}
+
+      <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+        Backups are stored on the backend filesystem at its configured backup directory. On ephemeral hosting, files may be lost when the service is redeployed; configure persistent storage or download backups to durable storage.
+      </p>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-white p-5 rounded-xl border border-gray-100 shadow-sm flex items-center gap-4">
@@ -253,7 +298,23 @@ const Backups = () => {
                     </td>
                     <td className="p-4">
                       <div className="flex justify-end gap-2">
-                        <button
+                          <button
+                            onClick={() => handleDownload(b)}
+                            disabled={busyId === b.backupId || b.status !== 'completed'}
+                            className="text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 px-2.5 py-1.5 rounded-lg flex items-center gap-1 disabled:opacity-50"
+                            title="Download backup archive"
+                          >
+                            <Download size={14} /> Download
+                          </button>
+                          <button
+                            onClick={() => setRestoreTarget(b)}
+                            disabled={busyId === b.backupId || b.status !== 'completed'}
+                            className="text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 px-2.5 py-1.5 rounded-lg flex items-center gap-1 disabled:opacity-50"
+                            title="Restore this backup over the active database"
+                          >
+                            <RotateCcw size={14} /> Restore
+                          </button>
+                          <button
                           onClick={() => handleVerify(b.backupId)}
                           disabled={busyId === b.backupId}
                           className="text-xs font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1.5 rounded-lg flex items-center gap-1 disabled:opacity-50"
@@ -286,6 +347,22 @@ const Backups = () => {
           </div>
         )}
       </div>
+
+      {restoreTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="presentation">
+          <section role="dialog" aria-modal="true" aria-labelledby="restore-title" className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-4">
+              <div><h2 id="restore-title" className="text-lg font-bold text-gray-900">Restore database backup?</h2><p className="mt-2 text-sm text-gray-600">This will replace current database collections and records with the selected snapshot. The system first creates a safety backup of the current database.</p></div>
+              <button onClick={() => setRestoreTarget(null)} aria-label="Close restore confirmation" className="rounded-lg p-1 text-gray-500 hover:bg-gray-100"><X size={18}/></button>
+            </div>
+            <p className="mt-4 break-all rounded-lg bg-gray-50 p-3 font-mono text-xs text-gray-700">{restoreTarget.filename}</p>
+            <div className="mt-6 flex justify-end gap-3">
+              <button onClick={() => setRestoreTarget(null)} disabled={busyId === restoreTarget.backupId} className="rounded-lg border px-4 py-2 text-sm font-semibold text-gray-700">Cancel</button>
+              <button onClick={handleRestore} disabled={busyId === restoreTarget.backupId} className="rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{busyId === restoreTarget.backupId ? 'Restoring…' : 'Restore and replace data'}</button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 };

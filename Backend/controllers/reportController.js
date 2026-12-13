@@ -5,11 +5,10 @@ const Maintenance = require('../models/Maintenance');
 const Payment = require('../models/Payment');
 const Expense = require('../models/Expense');
 
-// Helper to compute verified revenue strictly from successfully verified payments
-// and prevent double-counting or inclusion of unverified/unpaid bills
+// Sum recorded academic payment entries while including legacy successful rows.
 async function getVerifiedRevenue(dateFilter = {}) {
-  // 1. Sum all payments with status: 'Success'
-  const paymentMatch = { status: 'Success' };
+  // 1. Sum recorded payment entries.
+  const paymentMatch = { status: { $in: ['Recorded', 'Success'] } };
   if (dateFilter.start || dateFilter.end) {
     paymentMatch.paidAt = {};
     if (dateFilter.start) paymentMatch.paidAt.$gte = dateFilter.start;
@@ -130,9 +129,9 @@ exports.getRevenueReport = async (req, res) => {
       return res.status(403).json({ message: 'Access denied: Only administrators can view revenue reports' });
     }
 
-    // Verified payments only
+    // Recorded payment entries only
     const paymentsByMonth = await Payment.aggregate([
-      { $match: { status: 'Success', paidAt: { $exists: true, $ne: null } } },
+      { $match: { status: { $in: ['Recorded', 'Success'] }, paidAt: { $exists: true, $ne: null } } },
       {
         $group: {
           _id: {
@@ -309,7 +308,7 @@ exports.getFinancialSummary = async (req, res) => {
     }));
 
     // 4. Monthly Breakdown of Revenue and Expenses
-    const paymentMatch = { status: 'Success' };
+    const paymentMatch = { status: { $in: ['Recorded', 'Success'] } };
     if (dateFilter.start || dateFilter.end) {
       paymentMatch.paidAt = {};
       if (dateFilter.start) paymentMatch.paidAt.$gte = dateFilter.start;
@@ -480,7 +479,7 @@ exports.exportFinancialSummaryCSV = async (req, res) => {
     const totalExpenses = expenseTotalAgg.length > 0 ? Math.round(expenseTotalAgg[0].total * 100) / 100 : 0;
     const netProfit = Math.round((totalRevenue - totalExpenses) * 100) / 100;
 
-    const paymentMatch = { status: 'Success' };
+    const paymentMatch = { status: { $in: ['Recorded', 'Success'] } };
     if (dateFilter.start || dateFilter.end) {
       paymentMatch.paidAt = {};
       if (dateFilter.start) paymentMatch.paidAt.$gte = dateFilter.start;

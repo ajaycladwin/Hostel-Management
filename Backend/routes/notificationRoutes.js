@@ -5,6 +5,7 @@ const { protect, authorizeRoles } = require('../middleware/authMiddleware');
 
 router.use(protect); // Ensure user is logged in for all notification routes
 
+router.get('/admin/history', authorizeRoles('admin'), notificationController.getAdminNotificationHistory);
 router.get('/', notificationController.getUserNotifications);
 router.patch('/read-all', notificationController.markAllAsRead);
 router.patch('/:id/read', notificationController.markAsRead);

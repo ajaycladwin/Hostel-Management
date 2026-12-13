@@ -1,6 +1,7 @@
 const User = require('../models/User');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
+const notificationService = require('../services/notificationService');
 
 const generateToken = (id) => {
   return jwt.sign({ id }, process.env.JWT_SECRET, {
@@ -64,6 +65,13 @@ exports.register = async (req, res) => {
           email: user.email,
           role: user.role
         }
+      });
+      setImmediate(() => {
+        notificationService.notifyAccountEvent({
+          user,
+          title: 'Welcome to HostelPro',
+          message: 'Your resident account has been created successfully.'
+        }).catch(error => console.error('[RegistrationNotification] Dispatch failed:', error.message));
       });
     } else {
       res.status(400).json({ message: 'Invalid user data' });

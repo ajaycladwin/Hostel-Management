@@ -55,7 +55,7 @@ const backupLogSchema = new mongoose.Schema({
   },
   triggerType: {
     type: String,
-    enum: ['manual', 'scheduled'],
+    enum: ['manual', 'scheduled', 'pre_restore'],
     default: 'manual'
   },
   triggeredBy: {

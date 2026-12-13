@@ -10,7 +10,8 @@ import {
   UserCircle,
   LogOut,
   CreditCard,
-  Database
+  Database,
+  Bell
 } from 'lucide-react';
 
 const Sidebar = () => {
@@ -23,6 +24,7 @@ const Sidebar = () => {
 
   const navItems = [
     { name: 'Dashboard', path: '/dashboard', icon: <LayoutDashboard size={20} />, roles: ['admin', 'staff', 'resident'] },
+    { name: 'My Notifications', path: '/my-notifications', icon: <Bell size={20} />, roles: ['admin', 'staff', 'resident'] },
     { name: 'Residents', path: '/residents', icon: <Users size={20} />, roles: ['admin', 'staff'] },
     { name: 'Rooms', path: '/rooms', icon: <Bed size={20} />, roles: ['admin', 'staff'] },
     { name: 'Maintenance', path: '/maintenance', icon: <Wrench size={20} />, roles: ['admin', 'staff', 'resident'] },
@@ -30,6 +32,7 @@ const Sidebar = () => {
     { name: 'Expenses', path: '/expenses', icon: <CreditCard size={20} />, roles: ['admin'] },
     { name: 'Reports', path: '/reports', icon: <FileText size={20} />, roles: ['admin', 'staff'] },
     { name: 'Backups', path: '/backups', icon: <Database size={20} />, roles: ['admin'] },
+    { name: 'Notifications', path: '/notifications', icon: <Bell size={20} />, roles: ['admin'] },
     { name: 'Profile', path: '/profile', icon: <UserCircle size={20} />, roles: ['admin', 'staff', 'resident'] },
   ];
 

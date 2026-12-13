@@ -27,10 +27,9 @@ export const handleApiError = (error, defaultMessage = 'An unexpected error occu
   if (status === 404) {
     return backendMessage || 'The requested resource was not found.';
   }
-  if (status >= 500) {
+  if (status >= 500 && status !== 502 && status !== 503) {
     return 'Server error. Please try again later.';
   }
-
   return backendMessage || defaultMessage;
 };
 
@@ -83,6 +82,7 @@ export const reportService = {
 
 export const notificationService = {
   getNotifications: () => api.get('/notifications'),
+  getAdminHistory: (params) => api.get('/notifications/admin/history', { params }),
   markAsRead: (id) => api.patch(`/notifications/${id}/read`),
   markAllAsRead: () => api.patch('/notifications/read-all'),
   getPreferences: () => api.get('/notifications/preferences'),
@@ -96,6 +96,8 @@ export const backupService = {
   createBackup: () => api.post('/backups'),
   verifyBackup: (id) => api.get(`/backups/${id}/verify`),
   restoreBackup: (id, data) => api.post(`/backups/${id}/restore`, data),
+  restoreTestBackup: (id, data) => api.post(`/backups/${id}/restore-test`, data),
+  downloadBackup: (id) => api.get(`/backups/${id}/download`, { responseType: 'blob' }),
   deleteBackup: (id) => api.delete(`/backups/${id}`)
 };
 

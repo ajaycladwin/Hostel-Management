@@ -11,8 +11,6 @@ const mongoose = require('mongoose');
 // Configure test environment variables
 process.env.PORT = '5097';
 process.env.JWT_SECRET = 'testjwtsecret12345678901234567890!';
-process.env.RAZORPAY_KEY_ID = 'rzp_test_mockKeyId98765';
-process.env.RAZORPAY_KEY_SECRET = 'secretTestKeyForHmacSha256Verification987!';
 process.env.ADMIN_EMAIL = 'admin_phase3@test.com';
 process.env.ADMIN_PASSWORD = 'password123';
 process.env.CLIENT_URL = 'http://localhost:5173';
@@ -365,7 +363,7 @@ async function runAllPhase3Tests() {
     recordTest('7. Resident cannot access expense management (403 Forbidden)', t7Passed, `GET /expenses: ${resGetRes.status}, POST /expenses: ${resCreateRes.status}, GET /reports/financial-summary: ${resFinSummaryRes.status}`);
 
     // -------------------------------------------------------------------------
-    // TEST 8: Revenue only includes successfully verified payments
+    // TEST 8: Revenue includes recorded academic payments
     // -------------------------------------------------------------------------
     // Setup bills and payments:
     // 1. Unpaid Bill ($500) -> should NOT be counted in revenue
@@ -383,7 +381,7 @@ async function runAllPhase3Tests() {
       bill: unpaidBill._id,
       resident: residentDoc._id,
       amount: 300,
-      gateway: 'Razorpay',
+      paymentMethod: 'UPI',
       status: 'Failed',
       paidAt: new Date('2026-05-15')
     });
@@ -402,7 +400,7 @@ async function runAllPhase3Tests() {
       bill: paidBill._id,
       resident: residentDoc._id,
       amount: 450,
-      gateway: 'Razorpay',
+      paymentMethod: 'UPI',
       status: 'Success',
       paidAt: new Date('2026-05-15')
     });
@@ -413,7 +411,7 @@ async function runAllPhase3Tests() {
     });
     const revenueVal1 = finSummaryRes1.data?.totalRevenue;
     const t8Passed = finSummaryRes1.status === 200 && revenueVal1 === 450;
-    recordTest('8. Revenue only includes successfully verified payments', t8Passed, `Verified Revenue: $${revenueVal1} (Unpaid $500 & Failed $300 excluded)`);
+    recordTest('8. Revenue includes recorded academic payments', t8Passed, `Recorded Revenue: $${revenueVal1} (Unpaid $500 & Failed $300 excluded)`);
 
     // -------------------------------------------------------------------------
     // TEST 9: Expenses are included in financial summaries

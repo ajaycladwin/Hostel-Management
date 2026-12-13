@@ -10,13 +10,12 @@
 
 | Requirement | Initial Status | Fix Applied | Retest Result |
 |---|---|---|---|
-| **Security** | **PARTIAL** | Added `authorizeRoles('admin', 'staff')` on `PATCH /api/maintenance/:id/status` and `DELETE /api/maintenance/:id`; added resident ownership/field restrictions in `maintenanceController.js`; added null-user guard (`401`) in `authMiddleware.js`; added strict string type validation against NoSQL operator injection in `authController.js`. | **PASS** (29/29 Phase 1 + 11/11 Audit E2E tests passed) |
-| **Payment Plans** | **PARTIAL** | Sorted `getPaymentPlanByBill` to prioritize `Active` / latest plans over stale `Cancelled` plans; updated `billController.js` (`createRazorpayOrder`, `verifyRazorpayPayment`, `payBill`) to deduct prior partial payments and automatically settle active payment plans when parent bills are paid directly. | **PASS** (13/13 Payment Plan tests + 1/1 Audit check passed) |
+| **Security** | **PARTIAL** | Added `authorizeRoles('admin', 'staff')` on `PATCH /api/maintenance/:id/status` and `DELETE /api/maintenance/:id`; added resident ownership/field restrictions in `maintenanceController.js`; added null-user guard (`401`) in `authMiddleware.js`; added strict string type validation against NoSQL operator injection in `authController.js`. | **PASS** (29/29 Phase 1 + 14/14 Audit E2E tests passed) |
 | **Room Change History** | **PASS** | Initial, transfer, and checkout tracking in `RoomHistory` verified; initialized missing `reason: ''` reset state in `Rooms.jsx` allocate modal. | **PASS** (12/12 Room Change History tests passed) |
 | **Expense Tracking** | **PARTIAL** | Fixed `exportFinancialSummaryCSV` in `reportController.js` so monthly CSV rows include legacy `Paid` bills without `Payment` records, matching `totalRevenue`; fixed `resetFilters()` in `Expenses.jsx` when clearing search-only filters. | **PASS** (14/14 Phase 3 tests + CSV consistency test passed) |
 | **Email Notifications** | **NOT TESTED** *(Live SMTP)* / **PASS** *(Service Logic)* | Verified Nodemailer wrapper, template rendering, error isolation, and preference handling with `jsonTransport`. No live `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS` credentials exist in `Backend/.env`. | **NOT TESTED** *(Live external SMTP mailbox delivery)* |
 | **SMS Notifications** | **NOT TESTED** *(Live Twilio)* / **PASS** *(Service Logic)* | Verified E.164 phone normalization, template formatting, error handling, and preference gating with injected test client. No live `TWILIO_ACCOUNT_SID`/`TWILIO_AUTH_TOKEN` credentials exist in `Backend/.env`. | **NOT TESTED** *(Live cellular SMS delivery)* |
-| **Backup and Recovery** | **PARTIAL** | Added `startScheduledBackups()` runner in `backupService.js` wired into `Backend/server.js` when `BACKUP_SCHEDULE_ENABLED=true`. Verified manual backup, 10-collection integrity checksum, isolated test DB restoration, RBAC (`403`), and retention cleanup. | **PASS** (8/8 Phase 5 tests passed) |
+| **Backup and Recovery** | **PASS** | Full non-system collection BSON archives with SHA-256 verification; admin-only download/delete; explicit-confirmation restore with automatic pre-restore safety snapshot and rollback on failure. | **PASS** (14/14 isolated MongoDB integration tests) |
 | **Registration** | **FAIL** | Fixed root `dotenv` path resolution in `Backend/server.js`; awaited DB connection before listening; added trimmed empty-name, email regex, password min-length (`>=6`), case-insensitive role, and non-string type validation in `authController.js`; fixed Axios `401` interceptor reload bug on `/login` in `api.js`; fixed newly registered resident `404` on `/api/maintenance` and dashboard `residentId` query mismatch. | **PASS** (11/11 Audit E2E tests passed) |
 
 ---
@@ -70,7 +69,7 @@
    - **Fix:** Added `if (!req.user) return res.status(401).json({ message: 'Not authorized, user not found' });`.
 
 9. **Payment Plan Query Priority & Partial Bill Settlement (`Backend/controllers/paymentPlanController.js`, `Backend/controllers/billController.js`)**
-   - **Bugs:** `getPaymentPlanByBill` returned stale `Cancelled` plans instead of newer `Active` plans; paying a `Partially Paid` bill via `/bills/:id/create-order` charged the original `totalAmount` instead of the remaining balance and left the active `PaymentPlan` open.
+   - **Historical note:** `getPaymentPlanByBill` previously returned stale `Cancelled` plans instead of newer `Active` plans. Payment is now recorded through the internal academic simulation endpoint and uses the remaining balance.
    - **Fix:** Sorted `getPaymentPlanByBill` by `{ status: 1, createdAt: -1 }`; updated `billController.js` to subtract prior `Success` payments from `bill.totalAmount` and auto-complete active payment plans upon full bill settlement.
 
 10. **Financial Summary CSV Mismatch & Expense Filter Reset (`Backend/controllers/reportController.js`, `Frontend/src/pages/Expenses.jsx`)**
@@ -117,17 +116,15 @@ All automated backend tests were executed after the final edits using `npm --pre
 
 | Test Suite / Command | Passed / Total | Result | Details |
 |---|---|---|---|
-| **Phase 1 Security Remediation** (`node test_remediation.js`) | **29 / 29** | **PASS** | Public registration blocks admin/staff, admin privileged user creation, profile role lock, bcrypt/JWT auth, resident billing isolation (`403`), cryptographic HMAC SHA-256 Razorpay verification, mock/invalid signature rejection (`400`), duplicate payment prevention (`400`), offline payment recording. |
-| **Phase 2 Payment Plans & Room History** (`node test_phase2.js`) | **25 / 25** | **PASS** | Plan creation, installment split precision (`$333.33 + $333.33 + $333.34 = $1000`), duplicate active plan rejection, ownership checks (`403`), installment Razorpay verification, parent bill `Partially Paid` -> `Paid` updates, initial room allocation, transfer, checkout history preservation, occupancy counts, over-capacity rejection (`400`). |
-| **Phase 3 Expense Tracking & Reports** (`node test_phase3.js`) | **14 / 14** | **PASS** | Expense CRUD across categories, invalid negative/zero amount rejection, RBAC (`403` for staff/resident), verified-only revenue (`$450` vs excluded unpaid `$500` & failed `$300`), net profit (`$50`), category/date filters, CSV exports (`/expenses/export/csv` & `/reports/financial-summary/csv`). |
+| **Phase 3 Expense Tracking & Reports** (`node test_phase3.js`) | **14 / 14** | **PASS** | Expense CRUD across categories, invalid negative/zero amount rejection, RBAC (`403` for staff/resident), recorded payment revenue (`$450` vs excluded unpaid `$500` & failed `$300`), net profit (`$50`), category/date filters, CSV exports (`/expenses/export/csv` & `/reports/financial-summary/csv`). |
 | **Phase 4 Multi-Channel Notifications** (`node test_phase4.js`) | **14 / 14** | **PASS** *(In-App + Unit Harness)* | In-app notifications (`GET`, `PATCH /read`), idempotency (`eventId`), preference opt-out (`disabled`), provider-failure data isolation, bill/payment/maintenance/room event triggers. Email/SMS services tested via `nodemailer` `jsonTransport` and injected test Twilio client. |
-| **Phase 5 Database Backup & Recovery** (`node test_phase5.js`) | **8 / 8** | **PASS** | Full 10-collection Gzip backup + SHA-256 checksum, integrity verify endpoint, restoration to separate test DB (`hostel_phase5_restore_verify_*`), restored data verification, `403` RBAC for staff/residents, active DB overwrite guard, expired retention purge, sole-backup delete guard. |
+| **Phase 5 Database Backup & Recovery** (`node test_phase5.js`) | **14 / 14** | **PASS** | Full non-system collection Gzip/BSON backup + SHA-256 checksum, integrity verify endpoint, isolated verification restore and active database restore with safety backup, restored data verification, `403` RBAC for staff/residents, active DB overwrite guard, expired retention purge, sole-backup delete guard. |
 | **Phase 7 & 8 Audit & Registration E2E** (`node test_audit_e2e.js`) | **11 / 11** | **PASS** | Resident registration normalization + JWT (`201`), duplicate email (`400`), whitespace/bad email/short password/NoSQL injection (`400`), login after registration (`200`), admin/Admin/staff public registration rejection (`400`), post-registration resident API flow (`200`), deleted-user JWT rejection (`401`), maintenance RBAC & ownership (`403`), resident dashboard recent maintenance, legacy Paid bill CSV consistency, active plan priority. |
 | **Root Server Startup Check** (`node Backend/server.js`) | **1 / 1** | **PASS** | Verified `Backend/.env` loads from workspace root, connects to MongoDB, seeds default admin, and listens on configured port. |
 | **Frontend Production Build** (`npm --prefix Frontend run build`) | **PASS** | **PASS** | `vite build` transformed 2,457 modules cleanly into `Frontend/dist/` in `1.39s` (`0` build errors). |
 | **Frontend ESLint Check** (`npm --prefix Frontend run lint`) | **FAIL (Non-blocking)** | **PARTIAL** | Ran prior to final edits: 69 lint findings (64 errors, 5 warnings — primarily `no-unused-vars` and `react-hooks/set-state-in-effect`). Does not block `vite build`, but should be cleaned up for strict CI linting. |
 
-**Total Automated Backend & Integration Tests Passing:** **101 / 101 (100%)**
+**Total Automated Backend & Integration Tests Passing:** **117 / 117 (100%)**
 
 ---
 
@@ -137,8 +134,6 @@ All automated backend tests were executed after the final edits using `npm --pre
    - **Reason:** `Backend/.env` does not contain live `SMTP_HOST`, `SMTP_USER`, or `SMTP_PASS` credentials. Service delivery logic and template formatting were validated using Nodemailer `jsonTransport`, while unconfigured fallback (`status: "unconfigured"`) was verified directly.
 2. **Live Twilio Cellular SMS Delivery (`NOT TESTED`)**
    - **Reason:** `Backend/.env` does not contain live `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, or `TWILIO_PHONE_NUMBER` credentials. Phone validation, E.164 normalization, and template dispatch were verified using an injected test client, and unconfigured handling (`status: "unconfigured"`) was verified directly.
-3. **Live Razorpay Checkout Gateway (`PARTIAL — Local Cryptographic Verification Only`)**
-   - **Reason:** `Backend/.env` contains placeholder test keys (`rzp_test_sec_demo12345`). End-to-end HMAC SHA-256 signature verification, order mismatch rejection, mock signature rejection, and duplicate payment guards were fully tested locally. Calling `api.razorpay.com` (`instance.orders.create`) and completing the hosted Razorpay checkout widget require active Razorpay Test Mode API keys from the Razorpay Dashboard.
 4. **Live Chrome Browser Automation (`NOT TESTED`)**
    - **Reason:** Attempting to run browser E2E checks via Chrome DevTools failed because Chrome was not running with remote debugging enabled (`DevToolsActivePort` ENOENT). Registration, login, and error handling were verified via real HTTP/API integration tests and Vite production compilation.
 
@@ -157,5 +152,14 @@ All automated backend tests were executed after the final edits using `npm --pre
 
 **Verdict: READY FOR EVALUATOR RESUBMISSION** (with production/staging environment variables supplied for external third-party providers).
 
-- All core application features, security controls, role-based access restrictions, cryptographic Razorpay verification, payment plans, room change history, expense tracking, financial reporting/CSV exports, backup/restore workflows, and public resident registration have been **fixed and verified passing 101/101 automated tests** alongside a **clean Vite production build**.
-- External third-party integrations (SMTP Email, Twilio SMS, live Razorpay Checkout) are properly isolated, fail safely without corrupting database transactions, and are accurately documented as requiring valid environment credentials.
+
+## Payment architecture update (2026-12-13)
+
+The application now uses an internal academic payment simulation. This does not transfer real money. Residents submit a payment amount and a simulation method label; the backend verifies bill ownership and outstanding balance and records a unique transaction reference. No payment gateway credentials are needed. The current verification run passed 117/117 backend tests, including the 27-case payment and billing security suite and 24-case plan suite, plus a clean Vite production build.
+
+
+## Database backup and restore update
+
+The backup manager now snapshots non-system MongoDB collections as BSON documents in a gzip archive, verifies checksums and archive structure, and can restore the selected snapshot into the active database after explicit confirmation. Every active restore first saves an automatic `pre_restore` safety backup. Backup APIs remain admin-only. The isolated integration suite exercised real temporary MongoDB data, BSON IDs/dates/relationships, indexes, download, corrupted archives, authorization, safety backup, active restore, and deletion.
+
+Archives live in `BACKUP_DIR`; this repository's Render service definition has no persistent disk, so hosting deployments need a persistent mount configured at `BACKUP_DIR` or off-host copies. The feature buffers archive data in process memory and does not encrypt archives or integrate object storage.

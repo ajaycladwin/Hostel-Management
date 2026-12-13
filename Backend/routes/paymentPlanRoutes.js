@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const paymentPlanController = require('../controllers/paymentPlanController');
+const internalPaymentController = require('../controllers/internalPaymentController');
 const { authorizeRoles } = require('../middleware/authMiddleware');
 
 // Admin only can create, update or cancel payment plans
@@ -14,9 +15,8 @@ router.get('/', paymentPlanController.getPaymentPlans);
 router.get('/:id', paymentPlanController.getPaymentPlanById);
 router.get('/bill/:billId', paymentPlanController.getPaymentPlanByBill);
 
-// Installment payment integration via Razorpay
-router.post('/:id/installments/:installmentNumber/create-order', paymentPlanController.createInstallmentOrder);
-router.post('/:id/installments/:installmentNumber/verify-payment', paymentPlanController.verifyInstallmentPayment);
+// Resident installment payments are recorded by the internal academic simulation.
+router.post('/:id/installments/:installmentNumber/pay', authorizeRoles('resident'), internalPaymentController.payInstallment);
 router.post('/:id/installments/:installmentNumber/reminder', authorizeRoles('admin', 'staff'), paymentPlanController.sendInstallmentReminder);
 
 module.exports = router;

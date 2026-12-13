@@ -1,6 +1,8 @@
 import React from 'react';
 import { X, Printer } from 'lucide-react';
 
+const money = value => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(Number(value || 0));
+
 const InvoiceModal = ({ isOpen, onClose, bill }) => {
   if (!isOpen || !bill) return null;
 
@@ -66,37 +68,37 @@ const InvoiceModal = ({ isOpen, onClose, bill }) => {
             <tbody className="divide-y divide-gray-100">
               <tr>
                 <td className="py-3 px-4 text-gray-800">Room Fee</td>
-                <td className="py-3 px-4 text-right text-gray-600">${bill.roomFee || 0}</td>
+                <td className="py-3 px-4 text-right text-gray-600">{money(bill.roomFee || 0)}</td>
               </tr>
               {bill.utilityFee > 0 && (
                 <tr>
                   <td className="py-3 px-4 text-gray-800">Utility Fee</td>
-                  <td className="py-3 px-4 text-right text-gray-600">${bill.utilityFee}</td>
+                  <td className="py-3 px-4 text-right text-gray-600">{money(bill.utilityFee)}</td>
                 </tr>
               )}
               {bill.serviceFee > 0 && (
                 <tr>
                   <td className="py-3 px-4 text-gray-800">Service Fee</td>
-                  <td className="py-3 px-4 text-right text-gray-600">${bill.serviceFee}</td>
+                  <td className="py-3 px-4 text-right text-gray-600">{money(bill.serviceFee)}</td>
                 </tr>
               )}
               {bill.lateFee > 0 && (
                 <tr>
                   <td className="py-3 px-4 text-gray-800">Late Fee</td>
-                  <td className="py-3 px-4 text-right text-gray-600">${bill.lateFee}</td>
+                  <td className="py-3 px-4 text-right text-gray-600">{money(bill.lateFee)}</td>
                 </tr>
               )}
               {bill.discount > 0 && (
                 <tr>
                   <td className="py-3 px-4 text-green-600">Discount</td>
-                  <td className="py-3 px-4 text-right text-green-600">-${bill.discount}</td>
+                  <td className="py-3 px-4 text-right text-green-600">-{money(bill.discount)}</td>
                 </tr>
               )}
             </tbody>
             <tfoot>
               <tr className="border-t-2 border-gray-200">
                 <td className="py-4 px-4 font-bold text-gray-800 text-right">Total</td>
-                <td className="py-4 px-4 font-bold text-indigo-700 text-xl text-right">${bill.totalAmount}</td>
+                <td className="py-4 px-4 font-bold text-indigo-700 text-xl text-right">{money(bill.totalAmount)}</td>
               </tr>
             </tfoot>
           </table>
@@ -104,8 +106,8 @@ const InvoiceModal = ({ isOpen, onClose, bill }) => {
           {bill.paymentStatus === 'Paid' && (
             <div className="bg-green-50 border border-green-100 rounded-lg p-4 text-green-800 mb-8">
               <p className="font-bold">Payment Received on {new Date(bill.paidAt).toLocaleString()}</p>
-              {bill.razorpayPaymentId && (
-                <p className="text-sm mt-1 text-green-700">Transaction ID: {bill.razorpayPaymentId}</p>
+              {bill.transactionReference && (
+                <p className="text-sm mt-1 text-green-700">Transaction ID: {bill.transactionReference}</p>
               )}
             </div>
           )}

@@ -1,7 +1,4 @@
 const backupService = require('../services/backupService');
-const BackupLog = require('../models/BackupLog');
-const fs = require('fs');
-const path = require('path');
 
 // 1. Trigger Manual Database Backup (Admin only)
 exports.triggerManualBackup = async (req, res) => {
@@ -29,7 +26,7 @@ exports.triggerManualBackup = async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ message: 'Backup creation failed', error: error.message });
+    res.status(500).json({ message: error.message || 'Backup creation failed.' });
   }
 };
 
@@ -43,7 +40,8 @@ exports.listBackups = async (req, res) => {
     const backups = await backupService.listBackups();
     res.status(200).json(backups);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    console.error('[BackupController] Backup history load failed:', error.message);
+    res.status(500).json({ message: 'Unable to load backup history.' });
   }
 };
 
@@ -64,31 +62,46 @@ exports.verifyBackup = async (req, res) => {
       verification
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(400).json({ message: error.message || 'Backup verification failed.' });
   }
 };
 
-// 4. Restore backup into a separate test database (Admin only)
+// 4. Restore the selected archive over the active database after explicit confirmation.
 exports.restoreBackup = async (req, res) => {
   try {
     if (!req.user || req.user.role !== 'admin') {
       return res.status(403).json({ message: 'Access denied: Only administrators can restore database backups' });
     }
 
-    const { targetDbName, dropExisting = true } = req.body;
-
     const restoreResult = await backupService.restoreBackup({
       backupId: req.params.id,
-      targetDbName,
-      dropExisting
+      confirmOverwrite: req.body?.confirmOverwrite
     });
 
     res.status(200).json({
-      message: 'Database backup restored into verification database successfully',
+      message: 'Database restored successfully. A pre-restore safety backup was created.',
       result: restoreResult
     });
   } catch (error) {
-    res.status(500).json({ message: 'Restoration failed', error: error.message });
+    console.error('[BackupController] Database restore failed:', error);
+    const status = /invalid|confirmation|confirm|corrupt|checksum|unsupported|not found|format/i.test(error.message) ? 400 : 500;
+    res.status(status).json({ message: error.message || 'Database restoration failed.' });
+  }
+};
+
+// Restore to a validated, separate verification database without changing active records.
+exports.restoreTestBackup = async (req, res) => {
+  try {
+    if (!req.user || req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'Access denied: Only administrators can restore backups' });
+    }
+    const result = await backupService.restoreBackupToDatabase({
+      backupId: req.params.id,
+      targetDbName: req.body?.targetDbName
+    });
+    res.status(200).json({ message: 'Verification restore completed.', result });
+  } catch (error) {
+    res.status(400).json({ message: error.message || 'Verification restore failed.' });
   }
 };
 
@@ -102,7 +115,7 @@ exports.deleteBackup = async (req, res) => {
     const result = await backupService.deleteBackup(req.params.id);
     res.status(200).json({ message: 'Backup deleted successfully', result });
   } catch (error) {
-    res.status(400).json({ message: error.message });
+    res.status(400).json({ message: error.message || 'Backup deletion failed.' });
   }
 };
 
@@ -113,22 +126,21 @@ exports.downloadBackup = async (req, res) => {
       return res.status(403).json({ message: 'Access denied: Only administrators can download backup archives' });
     }
 
-    const log = await BackupLog.findOne({ backupId: req.params.id });
-    if (!log) {
-      return res.status(404).json({ message: 'Backup record not found' });
-    }
-
-    if (!fs.existsSync(log.filePath)) {
-      return res.status(404).json({ message: 'Backup file missing from storage' });
-    }
+    const download = await backupService.getDownloadInfo(req.params.id);
+    if (!download) return res.status(404).json({ message: 'Backup file not found.' });
 
     res.setHeader('Content-Type', 'application/gzip');
-    res.setHeader('Content-Disposition', `attachment; filename="${log.filename}"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${download.log.filename}"`);
 
-    const stream = fs.createReadStream(log.filePath);
+    const stream = require('fs').createReadStream(download.filePath);
+    stream.on('error', error => {
+      console.error('[BackupController] Backup download failed:', error.message);
+      if (!res.headersSent) res.status(500).json({ message: 'Backup download failed.' });
+      else res.destroy(error);
+    });
     stream.pipe(res);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(400).json({ message: error.message || 'Backup download failed.' });
   }
 };
 

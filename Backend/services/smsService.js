@@ -11,6 +11,15 @@ function isValidPhoneNumber(phone) {
   return phoneRegex.test(cleaned);
 }
 
+function safeProviderError(value, recipient) {
+  let message = String(value || 'SMS provider delivery failed.');
+  for (const secret of [process.env.TWILIO_AUTH_TOKEN, process.env.TWILIO_ACCOUNT_SID, recipient, process.env.TWILIO_PHONE_NUMBER].filter(Boolean)) {
+    const escaped = String(secret).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    message = message.replace(new RegExp(escaped, 'gi'), '[redacted]');
+  }
+  return message.slice(0, 500);
+}
+
 /**
  * Normalize phone number to E.164 format if possible
  */
@@ -18,9 +27,9 @@ function normalizePhoneNumber(phone, defaultCountryCode = '+1') {
   if (!phone) return null;
   let cleaned = phone.replace(/[\s\-\(\)\.]/g, '');
   if (!cleaned.startsWith('+')) {
-    // If 10 digits domestic, prepend default country code (or +91 for India / +1 for US)
-    const code = process.env.DEFAULT_COUNTRY_CODE || '+1';
-    cleaned = `${code}${cleaned}`;
+    const configuredCode = process.env.DEFAULT_COUNTRY_CODE || defaultCountryCode || '+1';
+    const code = configuredCode.startsWith('+') ? configuredCode : `+${configuredCode}`;
+    cleaned = cleaned.length === 10 ? `${code}${cleaned}` : `+${cleaned}`;
   }
   return cleaned;
 }
@@ -32,15 +41,15 @@ const smsTemplates = {
   // 1. Payment confirmation
   paymentConfirmation: (data) => {
     const { amount, billId, paymentId } = data;
-    const ref = paymentId ? ` Ref:${paymentId.slice(-6)}` : '';
-    return `HostelPro: Payment of $${Number(amount).toFixed(2)} for Bill #${billId || 'N/A'}${ref} verified successfully. Thank you!`;
+    const ref = paymentId ? ` Ref:${String(paymentId).slice(-6)}` : '';
+    return `HostelPro: Payment record of INR ${Number(amount).toFixed(2)} for Bill #${billId || 'N/A'}${ref} was created in the academic simulation.`;
   },
 
   // 2. Bill due reminder
   billDueReminder: (data) => {
     const { amount, dueDate, billId } = data;
     const due = dueDate ? new Date(dueDate).toLocaleDateString() : 'soon';
-    return `HostelPro: Reminder - Bill #${billId || ''} of $${Number(amount).toFixed(2)} is due on ${due}. Pay via your resident portal.`;
+    return `HostelPro: Reminder - Bill #${billId || ''} of INR ${Number(amount).toFixed(2)} is due on ${due}. Pay via your resident portal.`;
   },
 
   // 3. Important maintenance updates
@@ -70,11 +79,15 @@ function getTwilioClient() {
   }
 
   try {
-    return twilio(accountSid, authToken);
+    return twilio(accountSid, authToken, { timeout: 15000 });
   } catch (err) {
     console.error('[SMSService] Error initializing Twilio client:', err.message);
     return null;
   }
+}
+
+function isTestMode() {
+  return process.env.SMS_MODE === 'test';
 }
 
 /**
@@ -111,6 +124,15 @@ async function sendSMS(options = {}) {
     };
   }
 
+  // Test mode is deliberately non-delivering: it records no claim of real SMS delivery.
+  if (!customClient && isTestMode()) {
+    return {
+      success: false,
+      status: 'test_mode',
+      error: 'SMS test mode is enabled. No SMS was sent.'
+    };
+  }
+
   // Keep SMS concise
   const trimmedMessage = message.trim();
 
@@ -140,11 +162,11 @@ async function sendSMS(options = {}) {
       messageId: response.sid || `sms_${Date.now()}`
     };
   } catch (error) {
-    console.error(`[SMSService] Failed to send SMS to ${to}:`, error.message);
+    console.error('[SMSService] SMS provider rejected or failed the request.');
     return {
       success: false,
       status: 'failed',
-      error: error.message
+      error: safeProviderError(error.message, to)
     };
   }
 }
@@ -154,6 +176,7 @@ module.exports = {
   isValidPhoneNumber,
   normalizePhoneNumber,
   smsTemplates,
-  getTwilioClient
+  getTwilioClient,
+  isTestMode
 };
 

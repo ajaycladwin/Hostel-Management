@@ -1,8 +1,58 @@
 const Notification = require('../models/Notification');
 const User = require('../models/User');
+const Resident = require('../models/Resident');
 const emailService = require('../services/emailService');
 const smsService = require('../services/smsService');
 const notificationService = require('../services/notificationService');
+
+function maskEmail(value) {
+  if (!value || typeof value !== 'string') return 'Not available';
+  const [name, domain] = value.split('@');
+  return domain ? `${name.slice(0, 1)}***@${domain}` : 'Not available';
+}
+
+function maskPhone(value) {
+  const digits = String(value || '').replace(/\D/g, '');
+  return digits.length >= 4 ? `***${digits.slice(-4)}` : 'Not available';
+}
+
+// Admin view returns a channel-oriented history and masks direct contact details.
+exports.getAdminNotificationHistory = async (req, res) => {
+  try {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+    const [records, total] = await Promise.all([
+      Notification.find().populate('user', 'email phone').sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      Notification.countDocuments()
+    ]);
+    const userIds = records.map(record => record.user?._id).filter(Boolean);
+    const residentPhones = await Resident.find({ userId: { $in: userIds } }).select('userId phone').lean();
+    const phoneByUser = new Map(residentPhones.map(resident => [resident.userId.toString(), resident.phone]));
+
+    const history = records.flatMap(record => ['email', 'sms'].flatMap(channel => {
+      const delivery = record.channels?.[channel];
+      if (!delivery || ['skipped', 'disabled'].includes(delivery.status)) return [];
+      const recipient = channel === 'email'
+        ? maskEmail(record.user?.email)
+        : maskPhone(record.user?.phone || phoneByUser.get(record.user?._id?.toString()));
+      return [{
+        id: `${record._id}:${channel}`,
+        notificationId: record._id,
+        type: channel.toUpperCase(),
+        recipient,
+        subject: record.title,
+        message: record.message,
+        date: record.createdAt,
+        status: delivery.status,
+        error: delivery.error || null
+      }];
+    }));
+
+    res.status(200).json({ history, page, limit, total });
+  } catch (error) {
+    res.status(500).json({ message: 'Unable to load notification history.' });
+  }
+};
 
 // 1. Get all notifications for the logged-in user
 exports.getUserNotifications = async (req, res) => {

@@ -46,15 +46,10 @@ const billSchema = new mongoose.Schema({
   paidAt: {
     type: Date
   },
-  razorpayOrderId: {
-    type: String
+  paymentProcessingLock: {
+    type: Boolean,
+    default: false
   },
-  razorpayPaymentId: {
-    type: String
-  },
-  razorpaySignature: {
-    type: String
-  }
 }, { timestamps: true });
 
 billSchema.pre('save', function (next) {

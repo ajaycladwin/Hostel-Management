@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { X, Calendar, DollarSign, Layers, AlertCircle, CheckCircle } from 'lucide-react';
 import api, { handleApiError } from '../services/api';
 
+const money = value => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(Number(value || 0));
+
 const CreatePaymentPlanModal = ({ isOpen, onClose, onPlanCreated, eligibleBills = [] }) => {
   const [selectedBillId, setSelectedBillId] = useState('');
   const [numberOfInstallments, setNumberOfInstallments] = useState(3);
@@ -110,7 +112,7 @@ const CreatePaymentPlanModal = ({ isOpen, onClose, onPlanCreated, eligibleBills 
               >
                 {eligibleBills.map((b) => (
                   <option key={b._id} value={b._id}>
-                    Invoice #{b._id.substring(0, 8)} — {b.resident?.userId?.name || b.resident?.registerNumber || 'Resident'} (${b.totalAmount})
+                    Invoice #{b._id.substring(0, 8)} — {b.resident?.userId?.name || b.resident?.registerNumber || 'Resident'} ({money(b.totalAmount)})
                   </option>
                 ))}
               </select>
@@ -168,7 +170,7 @@ const CreatePaymentPlanModal = ({ isOpen, onClose, onPlanCreated, eligibleBills 
           <div className="bg-gray-50 p-4 rounded-xl border border-gray-200 space-y-3">
             <div className="flex justify-between items-center text-xs font-semibold text-gray-600 uppercase tracking-wider">
               <span>Installment Schedule Preview</span>
-              <span className="text-indigo-600 font-bold">Total: ${totalAmount}</span>
+              <span className="text-indigo-600 font-bold">Total: {money(totalAmount)}</span>
             </div>
 
             <div className="space-y-2">
@@ -178,7 +180,7 @@ const CreatePaymentPlanModal = ({ isOpen, onClose, onPlanCreated, eligibleBills 
                   <span className="text-gray-500 flex items-center gap-1">
                     <Calendar size={12} /> {inst.date}
                   </span>
-                  <span className="font-bold text-indigo-600">${inst.amount}</span>
+                  <span className="font-bold text-indigo-600">{money(inst.amount)}</span>
                 </div>
               ))}
             </div>

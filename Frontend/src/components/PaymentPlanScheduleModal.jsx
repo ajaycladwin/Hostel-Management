@@ -1,23 +1,18 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { X, Calendar, CheckCircle2, Clock, AlertCircle, CreditCard, Ban } from 'lucide-react';
 import api, { handleApiError } from '../services/api';
 
-const loadRazorpayScript = () => {
-  return new Promise((resolve) => {
-    if (window.Razorpay) return resolve(true);
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
-};
+const money = value => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(Number(value || 0));
 
 const PaymentPlanScheduleModal = ({ isOpen, onClose, plan, userRole, onUpdate }) => {
+  const navigate = useNavigate();
   const [payingInstNum, setPayingInstNum] = useState(null);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState('UPI');
+  const [receiptPaymentId, setReceiptPaymentId] = useState('');
 
   if (!isOpen || !plan) return null;
 
@@ -31,55 +26,12 @@ const PaymentPlanScheduleModal = ({ isOpen, onClose, plan, userRole, onUpdate })
       setSuccessMsg('');
       setPayingInstNum(installment.installmentNumber);
 
-      const scriptLoaded = await loadRazorpayScript();
-      if (!scriptLoaded) {
-        setError('Razorpay SDK failed to load. Please check your network connection.');
-        setPayingInstNum(null);
-        return;
-      }
-
-      // Step 1: Create Order on Backend
-      const orderRes = await api.post(`/payment-plans/${plan._id}/installments/${installment.installmentNumber}/create-order`);
-      const { order, key_id } = orderRes.data;
-
-      // Step 2: Open Razorpay Checkout Modal
-      const options = {
-        key: key_id,
-        amount: order.amount,
-        currency: order.currency,
-        name: 'Hostel Management System',
-        description: `Installment #${installment.installmentNumber} for ${plan.planName}`,
-        order_id: order.id,
-        handler: async function (response) {
-          try {
-            // Step 3: Cryptographically verify on Backend
-            await api.post(`/payment-plans/${plan._id}/installments/${installment.installmentNumber}/verify-payment`, {
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_signature: response.razorpay_signature
-            });
-            setSuccessMsg(`Installment #${installment.installmentNumber} paid successfully!`);
-            if (onUpdate) onUpdate();
-          } catch (verErr) {
-            setError(handleApiError(verErr, 'Payment verification failed'));
-          } finally {
-            setPayingInstNum(null);
-          }
-        },
-        modal: {
-          ondismiss: () => setPayingInstNum(null)
-        },
-        prefill: {
-          name: plan.resident?.userId?.name || 'Resident',
-          email: plan.resident?.userId?.email || 'resident@example.com',
-        },
-        theme: {
-          color: '#4f46e5'
-        }
-      };
-
-      const paymentObject = new window.Razorpay(options);
-      paymentObject.open();
+      const idempotencyKey = window.crypto?.randomUUID?.();
+      if (!idempotencyKey) throw new Error('This browser cannot create a secure payment request.');
+      const response = await api.post(`/payment-plans/${plan._id}/installments/${installment.installmentNumber}/pay`, { paymentMethod, idempotencyKey });
+      setReceiptPaymentId(response.data?.payment?._id || '');
+      setSuccessMsg(`Installment #${installment.installmentNumber} recorded.`);
+      if (onUpdate) onUpdate();
     } catch (err) {
       setError(handleApiError(err, 'Failed to initiate installment payment'));
       setPayingInstNum(null);
@@ -140,24 +92,26 @@ const PaymentPlanScheduleModal = ({ isOpen, onClose, plan, userRole, onUpdate })
           {successMsg && (
             <div className="bg-green-50 border-l-4 border-green-500 p-3 rounded-md flex items-start gap-2 text-sm text-green-700">
               <CheckCircle2 size={18} className="shrink-0 mt-0.5" />
-              <span>{successMsg}</span>
+              <div><span>{successMsg}</span>{receiptPaymentId && <button onClick={() => navigate(`/payment/${plan.bill?._id}/receipt/${receiptPaymentId}`)} className="ml-3 font-semibold underline">View receipt</button>}</div>
             </div>
           )}
+
+          {userRole === 'resident' && <label className="block text-sm font-medium text-gray-700">Payment method<select value={paymentMethod} onChange={event => setPaymentMethod(event.target.value)} className="mt-1 block w-full rounded-lg border border-gray-300 p-2"><option>UPI</option><option>Card</option><option>Net Banking</option></select></label>}
 
           {/* Balance Cards & Progress */}
           <div className="bg-gray-50 p-4 rounded-xl border border-gray-100 space-y-4">
             <div className="grid grid-cols-3 gap-3 text-center">
               <div>
                 <p className="text-xs text-gray-500 font-medium">Total Plan</p>
-                <p className="text-lg font-bold text-gray-900 mt-0.5">${plan.totalAmount}</p>
+                <p className="text-lg font-bold text-gray-900 mt-0.5">{money(plan.totalAmount)}</p>
               </div>
               <div>
                 <p className="text-xs text-gray-500 font-medium">Paid So Far</p>
-                <p className="text-lg font-bold text-green-600 mt-0.5">${plan.amountPaid || 0}</p>
+                <p className="text-lg font-bold text-green-600 mt-0.5">{money(plan.amountPaid || 0)}</p>
               </div>
               <div>
                 <p className="text-xs text-gray-500 font-medium">Remaining Balance</p>
-                <p className="text-lg font-bold text-indigo-600 mt-0.5">${plan.remainingBalance}</p>
+                <p className="text-lg font-bold text-indigo-600 mt-0.5">{money(plan.remainingBalance)}</p>
               </div>
             </div>
 
@@ -199,7 +153,7 @@ const PaymentPlanScheduleModal = ({ isOpen, onClose, plan, userRole, onUpdate })
                     return (
                       <tr key={inst.installmentNumber} className="hover:bg-gray-50/50">
                         <td className="p-3 font-bold text-gray-800">#{inst.installmentNumber}</td>
-                        <td className="p-3 font-bold text-gray-900">${inst.amount}</td>
+                        <td className="p-3 font-bold text-gray-900">{money(inst.amount)}</td>
                         <td className="p-3 text-gray-600 flex items-center gap-1 mt-1">
                           <Calendar size={13} className="text-gray-400" />
                           {new Date(inst.dueDate).toLocaleDateString()}

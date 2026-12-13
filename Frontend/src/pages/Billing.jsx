@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { FileText, CheckCircle, AlertCircle, Eye, CreditCard, Search, Filter, Layers, PlusCircle, Calendar, ArrowRight } from 'lucide-react';
 import api, { handleApiError } from '../services/api';
 import CreateBillModal from '../components/CreateBillModal';
@@ -6,18 +7,10 @@ import InvoiceModal from '../components/InvoiceModal';
 import CreatePaymentPlanModal from '../components/CreatePaymentPlanModal';
 import PaymentPlanScheduleModal from '../components/PaymentPlanScheduleModal';
 
-const loadRazorpayScript = () => {
-  return new Promise((resolve) => {
-    if (window.Razorpay) return resolve(true);
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
-};
+const money = value => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(Number(value || 0));
 
 const Billing = () => {
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('invoices'); // 'invoices' | 'payment-plans'
   const [bills, setBills] = useState([]);
   const [paymentPlans, setPaymentPlans] = useState([]);
@@ -88,63 +81,16 @@ const Billing = () => {
     fetchPaymentHistory();
   }, []);
 
-  const handlePayRazorpay = async (bill) => {
-    try {
-      setError('');
-      const res = await loadRazorpayScript();
-      if (!res) {
-        setError('Razorpay SDK failed to load. Are you online?');
-        return;
-      }
-
-      const orderRes = await api.post(`/bills/${bill._id}/create-order`);
-      const { order, key_id } = orderRes.data;
-
-      const options = {
-        key: key_id,
-        amount: order.amount,
-        currency: order.currency,
-        name: 'Hostel Management System',
-        description: `Payment for Bill #${bill._id}`,
-        order_id: order.id,
-        handler: async function (response) {
-          try {
-            await api.post(`/bills/${bill._id}/verify-payment`, {
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_signature: response.razorpay_signature
-            });
-            fetchBills();
-            fetchPaymentPlans();
-            fetchPaymentHistory();
-            alert('Payment Successful!');
-          } catch (err) {
-            alert(handleApiError(err, 'Payment Verification Failed'));
-          }
-        },
-        prefill: {
-          name: bill.resident?.name || 'Resident',
-          email: bill.resident?.email || 'resident@example.com',
-        },
-        theme: {
-          color: '#4f46e5'
-        }
-      };
-
-      const paymentObject = new window.Razorpay(options);
-      paymentObject.open();
-    } catch (err) {
-      setError(handleApiError(err, 'Failed to initiate payment. Check configuration.'));
-    }
-  };
-
   // Bills stats
   const totalBills = bills.length;
   const paidBills = bills.filter(b => b.paymentStatus === 'Paid').length;
   const unpaidBills = bills.filter(b => b.paymentStatus === 'Unpaid' || b.paymentStatus === 'Partially Paid').length;
   const overdueBills = bills.filter(b => b.paymentStatus === 'Overdue').length;
   const totalRevenue = bills.filter(b => b.paymentStatus === 'Paid').reduce((acc, curr) => acc + (curr.totalAmount || 0), 0);
-  const pendingAmount = bills.filter(b => b.paymentStatus !== 'Paid').reduce((acc, curr) => acc + (curr.totalAmount || 0), 0);
+  const pendingAmount = bills.reduce((sum, bill) => {
+    const paid = paymentHistory.filter(payment => payment.bill?._id === bill._id && ['Recorded', 'Success'].includes(payment.status)).reduce((total, payment) => total + Number(payment.amount || 0), 0);
+    return sum + Math.max(0, Number(bill.totalAmount || 0) - paid);
+  }, 0);
 
   const filteredBills = bills.filter(b => {
     const matchesStatus = filterStatus === 'All' || b.paymentStatus === filterStatus;
@@ -192,7 +138,7 @@ const Billing = () => {
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h1 className="text-2xl font-bold text-gray-800">Billing & Payments</h1>
-          <p className="text-sm text-gray-500 mt-1">Manage invoices, track installments, and process secure payments</p>
+          <p className="text-sm text-gray-500 mt-1">Manage invoices, track installments, and record payments</p>
         </div>
 
         <div className="flex items-center gap-2">
@@ -294,11 +240,11 @@ const Billing = () => {
               <>
                 <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100">
                   <p className="text-xs text-gray-500 font-medium uppercase">Total Revenue</p>
-                  <p className="text-2xl font-bold text-indigo-600 mt-1">${totalRevenue}</p>
+                  <p className="text-2xl font-bold text-indigo-600 mt-1">{money(totalRevenue)}</p>
                 </div>
                 <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100">
                   <p className="text-xs text-gray-500 font-medium uppercase">Pending Amount</p>
-                  <p className="text-2xl font-bold text-red-500 mt-1">${pendingAmount}</p>
+                  <p className="text-2xl font-bold text-red-500 mt-1">{money(pendingAmount)}</p>
                 </div>
               </>
             )}
@@ -342,6 +288,8 @@ const Billing = () => {
                     <th className="p-4 font-semibold">Resident</th>
                     <th className="p-4 font-semibold">Room</th>
                     <th className="p-4 font-semibold">Total</th>
+                    <th className="p-4 font-semibold">Paid</th>
+                    <th className="p-4 font-semibold">Remaining</th>
                     <th className="p-4 font-semibold">Due Date</th>
                     <th className="p-4 font-semibold">Status</th>
                     <th className="p-4 font-semibold">Actions</th>
@@ -350,22 +298,29 @@ const Billing = () => {
                 <tbody className="divide-y divide-gray-100">
                   {filteredBills.length === 0 ? (
                     <tr>
-                      <td colSpan="7" className="p-8 text-center text-gray-500 text-sm">No bills found matching your criteria.</td>
+                      <td colSpan="9" className="p-8 text-center text-gray-500 text-sm">No bills found matching your criteria.</td>
                     </tr>
                   ) : (
-                    filteredBills.map(bill => (
-                      <tr key={bill._id} className="hover:bg-gray-50/50 transition-colors text-sm">
+                    filteredBills.map(bill => {
+                      const paidForBill = paymentHistory.filter(p => p.bill?._id === bill._id && ['Recorded', 'Success'].includes(p.status)).reduce((sum, p) => sum + Number(p.amount || 0), 0);
+                      const remaining = Math.max(0, Number(bill.totalAmount || 0) - paidForBill);
+                      const displayStatus = Number(bill.totalAmount || 0) > 0 && remaining === 0
+                        ? 'Paid'
+                        : paidForBill > 0 ? 'Partially Paid' : bill.paymentStatus === 'Paid' ? 'Unpaid' : bill.paymentStatus;
+                      return <tr key={bill._id} className="hover:bg-gray-50/50 transition-colors text-sm">
                         <td className="p-4 text-xs font-mono text-gray-500">{bill._id.substring(0, 8)}...</td>
                         <td className="p-4 font-medium text-gray-900">{bill.resident?.userId?.name || bill.resident?.registerNumber || 'N/A'}</td>
                         <td className="p-4 text-gray-600 text-sm">{bill.room?.roomNumber || bill.resident?.room?.roomNumber || 'N/A'}</td>
-                        <td className="p-4 font-bold text-indigo-600">${bill.totalAmount}</td>
+                        <td className="p-4 font-bold text-indigo-600">{new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(Number(bill.totalAmount || 0))}</td>
+                        <td className="p-4 text-green-700">{new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(paidForBill)}</td>
+                        <td className="p-4 font-semibold text-amber-700">{new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(remaining)}</td>
                         <td className="p-4 text-sm text-gray-600">{new Date(bill.dueDate).toLocaleDateString()}</td>
                         <td className="p-4">
-                          {bill.paymentStatus === 'Paid' ? (
+                          {displayStatus === 'Paid' ? (
                             <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-green-100 text-green-700">Paid</span>
-                          ) : bill.paymentStatus === 'Partially Paid' ? (
+                          ) : displayStatus === 'Partially Paid' ? (
                             <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-100 text-blue-700">Partially Paid</span>
-                          ) : bill.paymentStatus === 'Overdue' ? (
+                          ) : displayStatus === 'Overdue' ? (
                             <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-700">Overdue</span>
                           ) : (
                             <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-700">Unpaid</span>
@@ -380,17 +335,17 @@ const Billing = () => {
                             <Eye size={14} /> View
                           </button>
                           
-                          {bill.paymentStatus !== 'Paid' && userRole === 'resident' && (
+                          {displayStatus !== 'Paid' && userRole === 'resident' && (
                             <button 
-                              onClick={() => handlePayRazorpay(bill)}
+                              onClick={() => navigate(`/payment/${bill._id}`)}
                               className="text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1 shadow-sm font-semibold"
                             >
-                              <CreditCard size={14} /> Pay Full
+                              <CreditCard size={14} /> Pay
                             </button>
                           )}
                         </td>
-                      </tr>
-                    ))
+                      </tr>;
+                    })
                   )}
                 </tbody>
               </table>
@@ -418,7 +373,7 @@ const Billing = () => {
             </div>
             <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100">
               <p className="text-xs text-gray-500 font-medium uppercase">Remaining Balance</p>
-              <p className="text-2xl font-bold text-amber-600 mt-1">${totalPlanBalanceRemaining}</p>
+              <p className="text-2xl font-bold text-amber-600 mt-1">{money(totalPlanBalanceRemaining)}</p>
             </div>
           </div>
 
@@ -493,9 +448,9 @@ const Billing = () => {
                               {plan.resident?.department ? `${plan.resident.department} - Yr ${plan.resident.year}` : ''}
                             </p>
                           </td>
-                          <td className="p-4 font-bold text-gray-900">${plan.totalAmount}</td>
-                          <td className="p-4 font-bold text-green-600">${plan.amountPaid || 0}</td>
-                          <td className="p-4 font-bold text-amber-600">${plan.remainingBalance}</td>
+                          <td className="p-4 font-bold text-gray-900">{money(plan.totalAmount)}</td>
+                          <td className="p-4 font-bold text-green-600">{money(plan.amountPaid || 0)}</td>
+                          <td className="p-4 font-bold text-amber-600">{money(plan.remainingBalance)}</td>
                           <td className="p-4 w-36">
                             <div className="flex justify-between text-xs text-gray-600 mb-1">
                               <span>{percent}%</span>
@@ -582,7 +537,7 @@ const Billing = () => {
                   <th className="p-4 font-semibold">Date</th>
                   <th className="p-4 font-semibold">Resident</th>
                   <th className="p-4 font-semibold">Bill ID</th>
-                  <th className="p-4 font-semibold">Gateway</th>
+                  <th className="p-4 font-semibold">Method</th>
                   <th className="p-4 font-semibold">Transaction Ref</th>
                   <th className="p-4 font-semibold">Amount</th>
                   <th className="p-4 font-semibold">Status</th>
@@ -605,14 +560,14 @@ const Billing = () => {
                       <td className="p-4 font-mono text-xs text-gray-500">
                         {p.bill?._id ? p.bill._id.substring(0, 8) + '...' : 'N/A'}
                       </td>
-                      <td className="p-4 text-gray-700">{p.gateway}</td>
+                      <td className="p-4 text-gray-700">{p.paymentMethod || 'Legacy record'}</td>
                       <td className="p-4 font-mono text-xs text-gray-500">
-                        {p.gatewayPaymentId || 'Offline'}
+                        {p.transactionReference || 'Legacy record'}
                       </td>
-                      <td className="p-4 font-bold text-indigo-600">${p.amount}</td>
+                      <td className="p-4 font-bold text-indigo-600">{money(p.amount)}</td>
                       <td className="p-4">
                         <span className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                          p.status === 'Success'
+                          ['Recorded', 'Success'].includes(p.status)
                             ? 'bg-green-100 text-green-700'
                             : p.status === 'Failed'
                             ? 'bg-red-100 text-red-700'

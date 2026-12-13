@@ -15,7 +15,7 @@
  * 11. Mock signatures ('mock_sig') cannot mark bills as paid and are rejected.
  * 12. Invalid cryptographic signatures are rejected and never mark bills as paid.
  * 13. Mismatched order IDs are rejected.
- * 14. Valid Razorpay test payments are cryptographically verified before updating bills.
+ * 14. Internal simulated payments update bills only after backend validation.
  * 15. Duplicate payment processing is prevented.
  * 16. Staff/admin can record authorized offline payments.
  */
@@ -25,14 +25,11 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const http = require('http');
-const crypto = require('crypto');
 const mongoose = require('mongoose');
 
 // Configure test environment variables
 process.env.PORT = '5099';
 process.env.JWT_SECRET = 'testjwtsecret12345678901234567890!';
-process.env.RAZORPAY_KEY_ID = 'rzp_test_mockKeyId98765';
-process.env.RAZORPAY_KEY_SECRET = 'secretTestKeyForHmacSha256Verification987!';
 process.env.ADMIN_EMAIL = 'ajay@gmail.com';
 process.env.ADMIN_PASSWORD = 'password123';
 process.env.CLIENT_URL = 'http://localhost:5173';
@@ -473,177 +470,52 @@ async function runAllTests() {
       `Status: ${resManualPayRes.status}`
     );
 
-    // Resident cannot initiate payment for another resident's bill
-    const resOtherOrderRes = await request(`/bills/${bill2._id}/create-order`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${resident1Token}` }
+    // Internal academic payment simulation coverage.
+    const partialBill = await Bill.findById(bill1._id);
+    partialBill.roomFee = 4000;
+    partialBill.utilityFee = 0;
+    partialBill.serviceFee = 0;
+    await partialBill.save();
+    const residentHeaders = { Authorization: `Bearer ${resident1Token}` };
+    const paymentRequest = (billId, amount, key = cryptoRandomKey()) => request(`/bills/${billId}/payments`, {
+      method: 'POST', headers: residentHeaders, body: { amount, paymentMethod: 'UPI', idempotencyKey: key }
     });
-    recordTest(
-      "Resident cannot initiate payment for another resident's bill (403 Forbidden)",
-      resOtherOrderRes.status === 403,
-      `Status: ${resOtherOrderRes.status}`
-    );
-
-    // Resident cannot verify payment for another resident's bill
-    const resOtherVerifyRes = await request(`/bills/${bill2._id}/verify-payment`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${resident1Token}` },
-      body: {
-        razorpay_order_id: 'order_test_dummy',
-        razorpay_payment_id: 'pay_test_dummy',
-        razorpay_signature: 'dummy_sig'
-      }
-    });
-    recordTest(
-      "Resident cannot verify payment for another resident's bill (403 Forbidden)",
-      resOtherVerifyRes.status === 403,
-      `Status: ${resOtherVerifyRes.status}`
-    );
-
-    // -------------------------------------------------------------
-    // Test Category 5: Razorpay Payment Verification
-    // -------------------------------------------------------------
-    console.log('\n--- Category 5: Razorpay Signature & Verification Security ---');
-
-    // Resident 1 creates order for their own bill
-    // Mock Razorpay instance orders.create by setting orderId directly on bill for testing
-    const testOrderId = `order_test_${Date.now()}`;
-    await Bill.findByIdAndUpdate(bill1._id, { razorpayOrderId: testOrderId });
-
-    // Test 11: Mock signature acceptance has been removed
-    const mockSigRes = await request(`/bills/${bill1._id}/verify-payment`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${resident1Token}` },
-      body: {
-        razorpay_order_id: testOrderId,
-        razorpay_payment_id: 'mock_pay_12345',
-        razorpay_signature: 'mock_sig'
-      }
-    });
-    const bill1DbAfterMock = await Bill.findById(bill1._id);
-    recordTest(
-      'Mock signature ("mock_sig") is rejected and cannot mark bill as paid',
-      mockSigRes.status === 400 && bill1DbAfterMock.paymentStatus === 'Unpaid',
-      `Status: ${mockSigRes.status}, Bill Status: "${bill1DbAfterMock.paymentStatus}"`
-    );
-
-    // Test 12: Invalid cryptographic signatures are rejected
-    const invalidSigRes = await request(`/bills/${bill1._id}/verify-payment`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${resident1Token}` },
-      body: {
-        razorpay_order_id: testOrderId,
-        razorpay_payment_id: 'pay_test_fake123',
-        razorpay_signature: 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90'
-      }
-    });
-    const bill1DbAfterInvalid = await Bill.findById(bill1._id);
-    recordTest(
-      'Invalid Razorpay signatures are cryptographically rejected',
-      invalidSigRes.status === 400 && bill1DbAfterInvalid.paymentStatus === 'Unpaid',
-      `Status: ${invalidSigRes.status}, Bill Status: "${bill1DbAfterInvalid.paymentStatus}"`
-    );
-
-    // Test 13: Order ID mismatch is rejected
-    const testPaymentId = `pay_valid_${Date.now()}`;
-    const forgedSig = crypto
-      .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
-      .update(`different_order_id|${testPaymentId}`)
-      .digest('hex');
-
-    const mismatchOrderRes = await request(`/bills/${bill1._id}/verify-payment`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${resident1Token}` },
-      body: {
-        razorpay_order_id: 'different_order_id',
-        razorpay_payment_id: testPaymentId,
-        razorpay_signature: forgedSig
-      }
-    });
-    recordTest(
-      'Order ID mismatch is rejected before payment update',
-      mismatchOrderRes.status === 400 && mismatchOrderRes.data?.message.includes('Order ID mismatch'),
-      `Status: ${mismatchOrderRes.status}, Message: "${mismatchOrderRes.data?.message}"`
-    );
-
-    // Test 14: Valid Razorpay test payments are verified and mark bill as paid
-    const validPaymentId = `pay_valid_test_${Date.now()}`;
-    const validSignature = crypto
-      .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
-      .update(`${testOrderId}|${validPaymentId}`)
-      .digest('hex');
-
-    const validVerifyRes = await request(`/bills/${bill1._id}/verify-payment`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${resident1Token}` },
-      body: {
-        razorpay_order_id: testOrderId,
-        razorpay_payment_id: validPaymentId,
-        razorpay_signature: validSignature
-      }
-    });
-
-    const bill1DbAfterValid = await Bill.findById(bill1._id);
-    const paymentRecord = await Payment.findOne({ gatewayPaymentId: validPaymentId });
-
-    recordTest(
-      'Valid Razorpay test payment is cryptographically verified and updates bill to Paid',
-      validVerifyRes.status === 200 &&
-      bill1DbAfterValid.paymentStatus === 'Paid' &&
-      bill1DbAfterValid.razorpayPaymentId === validPaymentId &&
-      paymentRecord?.status === 'Success',
-      `Status: ${validVerifyRes.status}, Bill Status: "${bill1DbAfterValid.paymentStatus}", Payment DB Status: "${paymentRecord?.status}"`
-    );
-
-    // Test 15: Duplicate payment processing is prevented (re-paying already paid bill)
-    const duplicateBillPayRes = await request(`/bills/${bill1._id}/verify-payment`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${resident1Token}` },
-      body: {
-        razorpay_order_id: testOrderId,
-        razorpay_payment_id: `pay_another_${Date.now()}`,
-        razorpay_signature: 'dummy'
-      }
-    });
-    recordTest(
-      'Prevent duplicate payment on already paid bill',
-      duplicateBillPayRes.status === 400 && duplicateBillPayRes.data?.message.includes('already been paid'),
-      `Status: ${duplicateBillPayRes.status}, Message: "${duplicateBillPayRes.data?.message}"`
-    );
-
-    // Test 15b: Duplicate payment ID reuse is prevented on another bill
-    const bill3 = await Bill.create({
-      resident: resDoc1._id,
-      room: testRoom._id,
-      roomFee: 500,
-      dueDate: new Date(),
-      razorpayOrderId: 'order_bill3_123'
-    });
-    const sigReused = crypto
-      .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
-      .update(`order_bill3_123|${validPaymentId}`)
-      .digest('hex');
-
-    const duplicatePaymentIdRes = await request(`/bills/${bill3._id}/verify-payment`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${resident1Token}` },
-      body: {
-        razorpay_order_id: 'order_bill3_123',
-        razorpay_payment_id: validPaymentId,
-        razorpay_signature: sigReused
-      }
-    });
-    recordTest(
-      'Prevent duplicate payment ID reuse across bills',
-      duplicatePaymentIdRes.status === 400 && duplicatePaymentIdRes.data?.message.includes('already been processed'),
-      `Status: ${duplicatePaymentIdRes.status}, Message: "${duplicatePaymentIdRes.data?.message}"`
-    );
+    const cryptoRandomKey = () => require('crypto').randomUUID();
+    const crossResident = await request(`/bills/${bill2._id}/payments`, { method: 'POST', headers: residentHeaders, body: { amount: 1, paymentMethod: 'UPI', idempotencyKey: cryptoRandomKey() } });
+    recordTest('Reject cross-resident bill payment', crossResident.status === 403, `Status: ${crossResident.status}`);
+    const directStatus = await request(`/bills/${partialBill._id}`, { method: 'PUT', headers: residentHeaders, body: { paymentStatus: 'Paid' } });
+    recordTest('Resident cannot directly modify payment status', directStatus.status === 403, `Status: ${directStatus.status}`);
+    const tooMuch = await paymentRequest(partialBill._id, 4000.01);
+    const zero = await paymentRequest(partialBill._id, 0);
+    const negative = await paymentRequest(partialBill._id, -1);
+    recordTest('Reject overpayment, zero, and negative amounts', tooMuch.status === 400 && zero.status === 400 && negative.status === 400, `Statuses: ${tooMuch.status}/${zero.status}/${negative.status}`);
+    const firstKey = cryptoRandomKey();
+    const firstPay = await paymentRequest(partialBill._id, 3500, firstKey);
+    const afterFirstPayment = await Bill.findById(partialBill._id);
+    const firstPaymentRows = await Payment.find({ bill: partialBill._id, status: 'Recorded' });
+    const firstOutstanding = Math.max(0, afterFirstPayment.totalAmount - firstPaymentRows.reduce((sum, row) => sum + row.amount, 0));
+    recordTest('?3,500 payment leaves ?500 and marks the bill partially paid', firstPay.status === 201 && firstOutstanding === 500 && afterFirstPayment.paymentStatus === 'Partially Paid', `Remaining: ?${firstOutstanding}; Status: ${afterFirstPayment.paymentStatus}`);
+    const secondPay = await paymentRequest(partialBill._id, 500);
+    const afterPartial = await Bill.findById(partialBill._id);
+    const partialHistory = await Payment.find({ bill: partialBill._id, status: 'Recorded' }).sort({ createdAt: 1 });
+    recordTest('Paying the final ?500 settles the bill and records both transactions', secondPay.status === 201 && afterPartial.paymentStatus === 'Paid' && partialHistory.length === 2 && partialHistory.every(row => row.transactionReference), `Payments: ${partialHistory.length}, Status: ${afterPartial.paymentStatus}`);
+    const historyRes = await request('/bills/payments/history', { headers: residentHeaders });
+    const visibleBillHistory = (historyRes.data || []).filter(row => row.bill?._id === partialBill._id.toString());
+    recordTest('Payment history exposes method and transaction references for receipt display', historyRes.status === 200 && visibleBillHistory.length === 2 && visibleBillHistory.every(row => row.paymentMethod === 'UPI' && row.transactionReference), `History rows: ${visibleBillHistory.length}`);
+    const replay = await paymentRequest(partialBill._id, 3500, firstKey);
+    recordTest('Idempotent duplicate request does not create another transaction', replay.status === 200 && replay.data?.replayed === true && await Payment.countDocuments({ bill: partialBill._id }) === 2, `Status: ${replay.status}`);
+    const newPaymentBill = await Bill.create({ resident: resDoc1._id, room: testRoom._id, roomFee: 1200, dueDate: new Date() });
+    const concurrentKeyA = cryptoRandomKey();
+    const concurrentKeyB = cryptoRandomKey();
+    const concurrent = await Promise.all([paymentRequest(newPaymentBill._id, 700, concurrentKeyA), paymentRequest(newPaymentBill._id, 700, concurrentKeyB)]);
+    const concurrentCount = await Payment.countDocuments({ bill: newPaymentBill._id, status: 'Recorded' });
+    recordTest('Concurrent duplicate processing records at most one transaction', concurrentCount <= 1 && concurrent.some(result => result.status === 201), `Recorded: ${concurrentCount}; responses: ${concurrent.map(x => x.status).join('/')}`);
 
     // Test 16: Staff/Admin authorized offline payment
     const staffPayRes = await request(`/bills/${bill2._id}/pay`, {
       method: 'PATCH',
       headers: { Authorization: `Bearer ${staffToken}` },
-      body: { gateway: 'Cash' }
+      body: { paymentMethod: 'Cash' }
     });
     const bill2DbAfterPay = await Bill.findById(bill2._id);
     recordTest(

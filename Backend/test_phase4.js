@@ -12,11 +12,13 @@ const nodemailer = require('nodemailer');
 // Configure test environment variables
 process.env.PORT = '5096';
 process.env.JWT_SECRET = 'testjwtsecret12345678901234567890!';
-process.env.RAZORPAY_KEY_ID = 'rzp_test_mockKeyId98765';
-process.env.RAZORPAY_KEY_SECRET = 'secretTestKeyForHmacSha256Verification987!';
 process.env.ADMIN_EMAIL = 'admin_phase4@test.com';
 process.env.ADMIN_PASSWORD = 'password123';
 process.env.CLIENT_URL = 'http://localhost:5173';
+// Keep automated notification tests isolated from any real provider credentials.
+for (const key of ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER', 'SMTP_PASS', 'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_PHONE_NUMBER', 'SMS_MODE']) {
+  delete process.env[key];
+}
 
 const TEST_PORT = 5096;
 const MONGO_PORT = 27096;
@@ -180,6 +182,9 @@ async function runAllPhase4Tests() {
     const residentToken = residentRegRes.data.token;
     const residentHeaders = { Authorization: `Bearer ${residentToken}` };
     const residentUserId = residentRegRes.data.user.id || residentRegRes.data.user._id;
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const registrationNotification = await Notification.findOne({ user: residentUserId, title: 'Welcome to HostelPro' });
+    recordTest('15. Resident registration creates a welcome notification', Boolean(registrationNotification), `Notification recorded: ${Boolean(registrationNotification)}`);
 
     // Create Room
     const roomDoc = await Room.create({
@@ -324,72 +329,34 @@ async function runAllPhase4Tests() {
     recordTest('5. Bill creation triggers configured notifications', t5Passed, `Bill Status: ${billCreateRes.status}, Notification ID: ${billNotif?._id}, InApp: ${billNotif?.channels?.inApp?.status}`);
 
     // -------------------------------------------------------------------------
-    // TEST 6: Verified payment triggers payment notifications
+    // TEST 6: Internal simulated payment creates a payment record and notification
     // -------------------------------------------------------------------------
-    // Order creation for bill
-    const crypto = require('crypto');
-    createdBill.razorpayOrderId = 'order_test_p4_001';
-    await Bill.findByIdAndUpdate(createdBill._id, { razorpayOrderId: 'order_test_p4_001' });
-
-    const razorpay_order_id = 'order_test_p4_001';
-    const razorpay_payment_id = 'pay_test_p4_001';
-    const razorpay_signature = crypto
-      .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
-      .update(`${razorpay_order_id}|${razorpay_payment_id}`)
-      .digest('hex');
-
-    const verifyPayRes = await request(`/bills/${createdBill._id}/verify-payment`, {
-      method: 'POST',
-      headers: residentHeaders,
-      body: {
-        razorpay_order_id,
-        razorpay_payment_id,
-        razorpay_signature
-      }
+    const paymentKey = require('crypto').randomUUID();
+    const simulatedPayRes = await request(`/bills/${createdBill._id}/payments`, {
+      method: 'POST', headers: residentHeaders,
+      body: { amount: 600, paymentMethod: 'UPI', idempotencyKey: paymentKey }
     });
-
-    const paymentNotif = await Notification.findOne({
+    const recordedPayment = await Payment.findOne({ idempotencyKey: paymentKey });
+    const paymentNotif = recordedPayment && await Notification.findOne({
       user: residentUserId,
-      eventId: `payment_verified_${razorpay_payment_id}`
+      eventId: `payment_recorded_${recordedPayment.transactionReference}`
     });
+    const t6Passed = simulatedPayRes.status === 201 && !!recordedPayment &&
+      paymentNotif?.title === 'Payment Record Created' && paymentNotif.type === 'success';
+    recordTest('6. Simulated payment records a transaction and triggers notification', t6Passed, `Status: ${simulatedPayRes.status}, Notification: ${paymentNotif?.title || 'none'}`);
 
-    const t6Passed = verifyPayRes.status === 200 && 
-      paymentNotif !== null && 
-      paymentNotif.title === 'Payment Successfully Verified' &&
-      paymentNotif.type === 'success';
-    recordTest('6. Verified payment triggers payment notifications', t6Passed, `Verify Status: ${verifyPayRes.status}, Title: "${paymentNotif?.title}", Type: "${paymentNotif?.type}"`);
-
-    // -------------------------------------------------------------------------
-    // TEST 7: Invalid payment verification does not trigger payment-success notifications
-    // -------------------------------------------------------------------------
-    // Create another unpaid bill
+    // 7. Invalid zero amount does not create a payment-success notification.
     const bill2 = await Bill.create({
-      resident: residentDoc._id,
-      room: roomDoc._id,
-      roomFee: 400,
-      totalAmount: 400,
-      dueDate: new Date(),
-      razorpayOrderId: 'order_test_p4_002',
-      paymentStatus: 'Unpaid'
+      resident: residentDoc._id, room: roomDoc._id, roomFee: 400,
+      dueDate: new Date(), paymentStatus: 'Unpaid'
     });
-
-    const badVerifyRes = await request(`/bills/${bill2._id}/verify-payment`, {
-      method: 'POST',
-      headers: residentHeaders,
-      body: {
-        razorpay_order_id: 'order_test_p4_002',
-        razorpay_payment_id: 'pay_bad_test_002',
-        razorpay_signature: 'invalid_forged_signature_here'
-      }
+    const badPayRes = await request(`/bills/${bill2._id}/payments`, {
+      method: 'POST', headers: residentHeaders,
+      body: { amount: 0, paymentMethod: 'UPI', idempotencyKey: require('crypto').randomUUID() }
     });
-
-    const badPaymentNotif = await Notification.findOne({
-      user: residentUserId,
-      eventId: 'payment_verified_pay_bad_test_002'
-    });
-
-    const t7Passed = badVerifyRes.status === 400 && badPaymentNotif === null;
-    recordTest('7. Invalid payment verification does not trigger payment-success notifications', t7Passed, `Verify Status: ${badVerifyRes.status}, Payment Success Notif Created: ${badPaymentNotif !== null ? 'YES (FAIL)' : 'NO (CORRECT)'}`);
+    const invalidPaymentCount = await Payment.countDocuments({ bill: bill2._id });
+    const t7Passed = badPayRes.status === 400 && invalidPaymentCount === 0;
+    recordTest('7. Invalid amount creates no payment record or success notification', t7Passed, `Status: ${badPayRes.status}, Payment rows: ${invalidPaymentCount}`);
 
     // -------------------------------------------------------------------------
     // TEST 8: Maintenance status changes trigger notifications
@@ -515,6 +482,7 @@ async function runAllPhase4Tests() {
     });
     const notifs = getNotifsRes.data || [];
     const unreadOne = notifs.find(n => !n.read);
+    const adminOnlyNotification = await Notification.create({ user: adminUser._id, title: 'Private admin notice', message: 'Admin-only test record' });
 
     let markReadRes = null;
     if (unreadOne) {
@@ -527,8 +495,38 @@ async function runAllPhase4Tests() {
     const t12Passed = getNotifsRes.status === 200 && 
       Array.isArray(notifs) && 
       notifs.length > 0 && 
+      notifs.every(n => n.user.toString() === residentUserId) &&
+      (await request(`/notifications/${adminOnlyNotification._id}/read`, { method: 'PATCH', headers: residentHeaders })).status === 404 &&
       (markReadRes ? markReadRes.status === 200 && markReadRes.data.read === true : true);
-    recordTest('12. Existing in-app notifications still work (GET & mark read)', t12Passed, `Notifications List Count: ${notifs.length}, Read Patch Status: ${markReadRes ? markReadRes.status : 'N/A'}`);
+    recordTest('12. In-app history is resident-owned and mark-as-read cannot cross accounts', t12Passed, `Notifications List Count: ${notifs.length}, Read Patch Status: ${markReadRes ? markReadRes.status : 'N/A'}`);
+
+    // Admin history is protected and masks recipient contact details.
+    const adminHistoryRes = await request('/notifications/admin/history', { headers: adminHeaders });
+    const residentAdminHistoryRes = await request('/notifications/admin/history', { headers: residentHeaders });
+    const adminRow = adminHistoryRes.data?.history?.[0];
+    const t16Passed = adminHistoryRes.status === 200 && residentAdminHistoryRes.status === 403 &&
+      (!adminRow || !String(adminRow.recipient).includes('@') || adminRow.recipient.includes('***'));
+    recordTest('16. Admin history is role-protected and masks recipients', t16Passed, `Admin: ${adminHistoryRes.status}, Resident: ${residentAdminHistoryRes.status}`);
+
+    // Due reminders are persisted and idempotent across repeated scheduler scans.
+    const BillReminderScheduler = require('./services/billReminderScheduler');
+    const reminderBill = await Bill.create({
+      resident: residentDoc._id,
+      room: roomDoc._id,
+      roomFee: 880,
+      dueDate: new Date(Date.now() + 24 * 60 * 60 * 1000)
+    });
+    await BillReminderScheduler.runDueBillReminders();
+    await BillReminderScheduler.runDueBillReminders();
+    const reminderCount = await Notification.countDocuments({ user: residentUserId, eventId: { $regex: `^bill_due_reminder_${reminderBill._id}_` } });
+    recordTest('17. Bill due reminders persist and do not duplicate on repeated scans', reminderCount === 1, `Reminder records: ${reminderCount}`);
+
+    const previousSmsMode = process.env.SMS_MODE;
+    process.env.SMS_MODE = 'test';
+    const smsTestModeResult = await smsService.sendSMS({ to: '+15005550009', message: 'Should not be sent' });
+    if (previousSmsMode === undefined) delete process.env.SMS_MODE;
+    else process.env.SMS_MODE = previousSmsMode;
+    recordTest('18. SMS test mode never reports or performs delivery', smsTestModeResult.status === 'test_mode' && smsTestModeResult.success === false, `Status: ${smsTestModeResult.status}, success: ${smsTestModeResult.success}`);
 
     // -------------------------------------------------------------------------
     // TEST 13: Provider failure does not corrupt bill/payment/maintenance data
@@ -559,6 +557,24 @@ async function runAllPhase4Tests() {
       bill3InDb.roomFee === 700 && 
       bill3InDb.paymentStatus === 'Unpaid';
     recordTest('13. Provider failure does not corrupt bill/payment/maintenance data', t13Passed, `Bill Created: Status ${bill3Res.status}, DB Total: $${bill3InDb?.totalAmount}, PaymentStatus: ${bill3InDb?.paymentStatus}`);
+
+    const failingEmailTransport = { sendMail: async () => { throw new Error('SMTP rejection for admin_phase4@test.com'); } };
+    const failingSmsClient = { messages: { create: async () => { throw new Error('Twilio rejected +15005550001'); } } };
+    const failedDelivery = await notificationService.sendNotification({
+      userId: adminUser._id,
+      title: 'Provider Failure Test',
+      message: 'Failure handling verification',
+      eventId: 'provider_failure_test_event_19',
+      email: { subject: 'Test failure', text: 'Test', customTransporter: failingEmailTransport },
+      sms: { message: 'Test failure', customClient: failingSmsClient }
+    });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const recordedFailedDelivery = await Notification.findById(failedDelivery._id);
+    const failureDetails = `${recordedFailedDelivery.channels.email.error} ${recordedFailedDelivery.channels.sms.error}`;
+    const t19Passed = recordedFailedDelivery.channels.email.status === 'failed' &&
+      recordedFailedDelivery.channels.sms.status === 'failed' &&
+      !failureDetails.includes('admin_phase4@test.com') && !failureDetails.includes('+15005550001');
+    recordTest('19. Mocked provider failures are recorded without recipient PII', t19Passed, `Email: ${recordedFailedDelivery.channels.email.status}, SMS: ${recordedFailedDelivery.channels.sms.status}, redacted: ${!failureDetails.includes('admin_phase4@test.com') && !failureDetails.includes('+15005550001')}`);
 
     // -------------------------------------------------------------------------
     // TEST 14: Frontend builds successfully

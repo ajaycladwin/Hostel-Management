@@ -4,6 +4,15 @@ const Resident = require('../models/Resident');
 const emailService = require('./emailService');
 const smsService = require('./smsService');
 
+function safeDeliveryError(value, recipients = []) {
+  let message = String(value || 'Provider delivery failed.');
+  for (const recipient of recipients.filter(Boolean)) {
+    const escaped = String(recipient).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    message = message.replace(new RegExp(escaped, 'gi'), '[redacted]');
+  }
+  return message.slice(0, 500);
+}
+
 /**
  * Dispatch multi-channel notification (in-app, email, SMS) with idempotency
  * @param {Object} options
@@ -83,23 +92,38 @@ async function sendNotification(options) {
     eventId,
     channels: {
       inApp: { status: 'delivered' },
-      email: { status: 'skipped' },
-      sms: { status: 'skipped' }
+      email: { status: email ? 'pending' : 'skipped' },
+      sms: { status: sms ? 'pending' : 'skipped' }
     }
   });
 
-  // 4. Attempt configured Email Delivery
+  // Persist the event before external delivery. The unique idempotency index prevents
+  // concurrent scheduler instances from dispatching the same event more than once.
+  try {
+    await notification.save();
+  } catch (saveErr) {
+    if (saveErr.code === 11000 && eventId) {
+      return Notification.findOne({ user: user._id, eventId });
+    }
+    console.error('[NotificationService] Could not persist notification event:', saveErr.message);
+    return null;
+  }
+
+  const deliveryTasks = [];
+
+  // 4. Attempt configured Email Delivery without delaying the originating workflow.
   if (email) {
     const isSecurityOrPayment = Boolean(email.isSecurityOrPayment);
-    // Respect user preferences unless critical security or verified payment
+    // Respect user preferences unless critical security or payment record
     if (!emailPrefsEnabled && !isSecurityOrPayment) {
       notification.channels.email.status = 'disabled';
     } else if (!recipientEmail) {
       notification.channels.email.status = 'skipped';
       notification.channels.email.error = 'No email address on record';
     } else {
-      try {
-        const emailResult = await emailService.sendEmail({
+      deliveryTasks.push((async () => {
+        try {
+          const emailResult = await emailService.sendEmail({
           to: recipientEmail,
           template: email.template,
           templateData: { name: user.name, ...email.templateData },
@@ -107,58 +131,62 @@ async function sendNotification(options) {
           text: email.text,
           html: email.html,
           customTransporter: email.customTransporter
-        });
+          });
 
-        notification.channels.email.status = emailResult.status;
-        notification.channels.email.messageId = emailResult.messageId || null;
-        notification.channels.email.error = emailResult.error || null;
-        if (emailResult.success) {
-          notification.channels.email.sentAt = new Date();
+          notification.channels.email.status = emailResult.status;
+          notification.channels.email.messageId = emailResult.messageId || null;
+          notification.channels.email.error = emailResult.error ? safeDeliveryError(emailResult.error, [recipientEmail]) : null;
+          if (emailResult.success) notification.channels.email.sentAt = new Date();
+        } catch (emailErr) {
+          notification.channels.email.status = 'failed';
+          notification.channels.email.error = safeDeliveryError(emailErr.message, [recipientEmail]);
         }
-      } catch (emailErr) {
-        notification.channels.email.status = 'failed';
-        notification.channels.email.error = emailErr.message;
-      }
+      })());
     }
   }
 
-  // 5. Attempt configured SMS Delivery
+  // 5. Attempt configured SMS delivery in the same background task set.
   if (sms) {
     const isSecurityOrPayment = Boolean(sms.isSecurityOrPayment);
-    // Respect user preferences unless critical security or verified payment
+    // Respect user preferences unless critical security or payment record
     if (!smsPrefsEnabled && !isSecurityOrPayment) {
       notification.channels.sms.status = 'disabled';
     } else if (!recipientPhone) {
       notification.channels.sms.status = 'skipped';
       notification.channels.sms.error = 'No phone number on record';
     } else {
-      try {
-        const smsResult = await smsService.sendSMS({
+      deliveryTasks.push((async () => {
+        try {
+          const smsResult = await smsService.sendSMS({
           to: recipientPhone,
           template: sms.template,
           templateData: sms.templateData,
           message: sms.message,
           customClient: sms.customClient
-        });
+          });
 
-        notification.channels.sms.status = smsResult.status;
-        notification.channels.sms.messageId = smsResult.messageId || null;
-        notification.channels.sms.error = smsResult.error || null;
-        if (smsResult.success) {
-          notification.channels.sms.sentAt = new Date();
+          notification.channels.sms.status = smsResult.status;
+          notification.channels.sms.messageId = smsResult.messageId || null;
+          notification.channels.sms.error = smsResult.error ? safeDeliveryError(smsResult.error, [recipientPhone, smsService.normalizePhoneNumber(recipientPhone)]) : null;
+          if (smsResult.success) notification.channels.sms.sentAt = new Date();
+        } catch (smsErr) {
+          notification.channels.sms.status = 'failed';
+          notification.channels.sms.error = safeDeliveryError(smsErr.message, [recipientPhone, smsService.normalizePhoneNumber(recipientPhone)]);
         }
-      } catch (smsErr) {
-        notification.channels.sms.status = 'failed';
-        notification.channels.sms.error = smsErr.message;
-      }
+      })());
     }
   }
 
-  // 6. Save and return notification
-  try {
-    await notification.save();
-  } catch (saveErr) {
-    console.error('[NotificationService] Error saving notification record:', saveErr.message);
+  // 6. Persist non-delivery states immediately. External provider calls never block
+  // the bill/payment/room workflow; their result updates the durable notification later.
+  if (deliveryTasks.length) {
+    Promise.allSettled(deliveryTasks).then(async () => {
+      try { await notification.save(); }
+      catch (saveErr) { console.error('[NotificationService] Could not persist delivery result:', saveErr.message); }
+    });
+  } else {
+    try { await notification.save(); }
+    catch (saveErr) { console.error('[NotificationService] Could not persist notification state:', saveErr.message); }
   }
 
   return notification;
@@ -175,7 +203,7 @@ async function notifyBillCreated({ bill, resident, user }) {
   if (!resident || !user) return;
 
   const title = 'New Bill Generated';
-  const amountFormatted = `$${Number(bill.totalAmount || 0).toFixed(2)}`;
+  const amountFormatted = `INR ${Number(bill.totalAmount || 0).toFixed(2)}`;
   const dueFormatted = bill.dueDate ? new Date(bill.dueDate).toLocaleDateString() : '';
   const message = `A new bill of ${amountFormatted} has been generated with due date ${dueFormatted}.`;
 
@@ -198,27 +226,36 @@ async function notifyBillCreated({ bill, resident, user }) {
         utilityFee: bill.utilityFee,
         lateFee: bill.lateFee
       }
-    },
-    sms: {
-      template: 'billDueReminder',
-      templateData: {
-        amount: bill.totalAmount,
-        dueDate: bill.dueDate,
-        billId: bill._id.toString().slice(-6)
-      }
     }
   });
 }
 
+async function notifyBillDueReminder({ bill, resident, user, amountDue }) {
+  if (!bill || !user || !resident) return null;
+  const dueDateKey = new Date(bill.dueDate).toISOString().slice(0, 10);
+  const amount = Math.max(0, Number(amountDue || 0));
+  return sendNotification({
+    userId: user._id,
+    title: 'Upcoming Bill Due',
+    message: `Bill #${String(bill._id).slice(-6)} has an outstanding balance of ₹${amount.toFixed(2)} and is due ${new Date(bill.dueDate).toLocaleDateString()}.`,
+    type: 'warning',
+    relatedId: bill._id,
+    relatedModel: 'Bill',
+    eventId: `bill_due_reminder_${bill._id}_${dueDateKey}`,
+    email: { template: 'billDueReminder', templateData: { name: user.name, amount, dueDate: bill.dueDate, billId: String(bill._id).slice(-6) } },
+    sms: { template: 'billDueReminder', templateData: { amount, dueDate: bill.dueDate, billId: String(bill._id).slice(-6) } }
+  });
+}
+
 /**
- * 2. Notify Resident on Verified Payment
+ * 2. Notify Resident when a Payment Record is Created
  */
-async function notifyPaymentVerified({ bill, payment, user }) {
+async function notifyPaymentRecorded({ bill, payment, user }) {
   if (!user || !payment) return;
 
-  const title = 'Payment Successfully Verified';
-  const amountFormatted = `$${Number(payment.amount || 0).toFixed(2)}`;
-  const message = `Your payment of ${amountFormatted} for Bill #${(bill?._id || '').toString().slice(-6)} has been verified and recorded.`;
+  const title = 'Payment Record Created';
+  const amountFormatted = `INR ${Number(payment.amount || 0).toFixed(2)}`;
+  const message = `A payment record for ${amountFormatted} has been created for Bill #${(bill?._id || '').toString().slice(-6)}.`;
 
   return sendNotification({
     userId: user._id,
@@ -227,15 +264,15 @@ async function notifyPaymentVerified({ bill, payment, user }) {
     type: 'success',
     relatedId: payment._id,
     relatedModel: 'Payment',
-    eventId: `payment_verified_${payment.gatewayPaymentId || payment._id}`,
+    eventId: `payment_recorded_${payment.transactionReference || payment._id}`,
     email: {
-      template: 'paymentVerified',
+      template: 'paymentRecorded',
       templateData: {
         name: user.name,
         amount: payment.amount,
         billId: bill ? bill._id.toString().slice(-6) : 'N/A',
-        paymentId: payment.gatewayPaymentId || payment._id,
-        gateway: payment.gateway || 'Razorpay',
+        paymentId: payment.transactionReference || payment._id,
+        paymentMethod: payment.paymentMethod || 'Academic simulation',
         paidAt: payment.paidAt || new Date()
       },
       isSecurityOrPayment: true // Critical payment receipt policy
@@ -245,7 +282,7 @@ async function notifyPaymentVerified({ bill, payment, user }) {
       templateData: {
         amount: payment.amount,
         billId: bill ? bill._id.toString().slice(-6) : 'N/A',
-        paymentId: payment.gatewayPaymentId || payment._id
+        paymentId: payment.transactionReference || payment._id
       },
       isSecurityOrPayment: true // Critical payment receipt policy
     }
@@ -259,7 +296,7 @@ async function notifyPaymentPlanCreated({ plan, bill, user }) {
   if (!user || !plan) return;
 
   const title = 'Payment Plan Created';
-  const totalFormatted = `$${Number(plan.totalAmount || 0).toFixed(2)}`;
+  const totalFormatted = `INR ${Number(plan.totalAmount || 0).toFixed(2)}`;
   const message = `An installment payment plan of ${totalFormatted} across ${plan.numberOfInstallments} installments has been created.`;
 
   const firstInstallment = plan.installments && plan.installments[0];
@@ -292,7 +329,7 @@ async function notifyInstallmentReminder({ plan, installment, user }) {
   if (!user || !installment) return;
 
   const title = `Reminder: Installment #${installment.installmentNumber} Due`;
-  const amountFormatted = `$${Number(installment.amount || 0).toFixed(2)}`;
+  const amountFormatted = `INR ${Number(installment.amount || 0).toFixed(2)}`;
   const dueFormatted = installment.dueDate ? new Date(installment.dueDate).toLocaleDateString() : '';
   const message = `Installment #${installment.installmentNumber} of ${amountFormatted} is due on ${dueFormatted}.`;
 
@@ -463,7 +500,8 @@ async function notifyAccountEvent({ user, title, message }) {
 module.exports = {
   sendNotification,
   notifyBillCreated,
-  notifyPaymentVerified,
+  notifyBillDueReminder,
+  notifyPaymentRecorded,
   notifyPaymentPlanCreated,
   notifyInstallmentReminder,
   notifyMaintenanceSubmitted,

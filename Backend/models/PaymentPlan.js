@@ -28,15 +28,6 @@ const installmentSchema = new mongoose.Schema({
   },
   paidAt: {
     type: Date
-  },
-  razorpayOrderId: {
-    type: String
-  },
-  razorpayPaymentId: {
-    type: String
-  },
-  razorpaySignature: {
-    type: String
   }
 });
 
@@ -79,6 +70,10 @@ const paymentPlanSchema = new mongoose.Schema({
     type: String,
     enum: ['Active', 'Completed', 'Cancelled'],
     default: 'Active'
+  },
+  paymentProcessingLock: {
+    type: Boolean,
+    default: false
   },
   createdBy: {
     type: mongoose.Schema.Types.ObjectId,

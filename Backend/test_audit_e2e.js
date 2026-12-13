@@ -11,8 +11,6 @@ const mongoose = require('mongoose');
 
 process.env.PORT = '5094';
 process.env.JWT_SECRET = 'testauditjwtsecret123456789012345678!';
-process.env.RAZORPAY_KEY_ID = 'rzp_test_mockKeyId98765';
-process.env.RAZORPAY_KEY_SECRET = 'secretTestKeyForHmacSha256Verification987!';
 process.env.ADMIN_EMAIL = 'admin_audit@test.com';
 process.env.ADMIN_PASSWORD = 'password123';
 process.env.CLIENT_URL = 'http://localhost:5173';
@@ -419,8 +417,8 @@ async function runAuditSuite() {
       bill: legacyBill._id,
       resident: resident1Doc._id,
       amount: 300,
-      gateway: 'Cash',
-      status: 'Success',
+      paymentMethod: 'Cash',
+      status: 'Recorded',
       paidAt: new Date()
     });
     const adminHistRes = await request('/bills/payments/history', { headers: adminHeaders });
@@ -449,8 +447,8 @@ async function runAuditSuite() {
       bill: partialBill._id,
       resident: resident1Doc._id,
       amount: 400,
-      gateway: 'Cash',
-      status: 'Success',
+      paymentMethod: 'Cash',
+      status: 'Recorded',
       paidAt: new Date()
     });
     const partialPlanRes = await request('/payment-plans', {
